@@ -1,10 +1,11 @@
-const CACHE_NAME = "packrat-inventory-v5-runtime-69";
+const CACHE_NAME = "packrat-inventory-v5-runtime-71";
 const APP_PATHS = [
   "./",
   "./index.html",
-  "./ocr-priority-patch.js?v=68",
+  "./ocr-priority-patch.js?v=71",
   "./ocr-hard-rules.js?v=68",
   "./xlsx-photo-embed.js?v=68",
+  "./vendor/xlsx-import-0.20.3.min.js",
   "./vendor/xlsx.bundle.js",
   "./vendor/jszip.min.js",
   "./vendor/tesseract.min.js",
@@ -15,14 +16,15 @@ const APP_PATHS = [
   "./vendor/tesseract-core-simd-lstm.wasm.js",
   "./vendor/eng.traineddata.gz"
 ];
-const APP_FILES = APP_PATHS.map(path => new URL(path, self.location.href).href);
+const APP_FILES = new Set(APP_PATHS.map(path => new URL(path, self.location.href).href));
 const INDEX_URL = new URL("./index.html", self.location.href).href;
 const ROOT_URL = new URL("./", self.location.href).href;
+const PAGE_PATHS = new Set([new URL(INDEX_URL).pathname, new URL(ROOT_URL).pathname]);
 
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(APP_FILES.map(url => new Request(url, { cache: "reload" })));
+    await cache.addAll([...APP_FILES].map(url => new Request(url, { cache: "reload" })));
   })());
 });
 
@@ -46,27 +48,30 @@ self.addEventListener("fetch", event => {
   if (requestUrl.origin !== self.location.origin) return;
 
   if (event.request.mode === "navigate") {
+    if (!PAGE_PATHS.has(requestUrl.pathname)) return;
     event.respondWith((async () => {
+      let response;
       try {
-        const response = await fetch(event.request);
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(INDEX_URL, response.clone());
-        return response;
+        response = await fetch(event.request);
       } catch {
-        return (await caches.match(INDEX_URL)) || (await caches.match(ROOT_URL));
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match(INDEX_URL)) || (await cache.match(ROOT_URL)) || Response.error();
       }
+      if (response.ok) {
+        await caches.open(CACHE_NAME).then(cache => cache.put(INDEX_URL, response.clone())).catch(() => {});
+      }
+      return response;
     })());
     return;
   }
 
+  if (!APP_FILES.has(requestUrl.href)) return;
   event.respondWith((async () => {
-    const cached = await caches.match(event.request);
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    const cached = await cache?.match(event.request).catch(() => null);
     if (cached) return cached;
     const response = await fetch(event.request);
-    if (response.ok) {
-      const cache = await caches.open(CACHE_NAME);
-      await cache.put(event.request, response.clone());
-    }
+    if (response.ok && cache) await cache.put(event.request, response.clone()).catch(() => {});
     return response;
   })());
 });

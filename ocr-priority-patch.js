@@ -1219,7 +1219,6 @@
   ocrLiteralCandidateCodes = text => priorityCandidateObjects(text).map(item => item.code);
 
   let activeScanId = 0;
-  let scanRunning = false;
   const cancelledScanError = () => {
     const error = new Error("OCR scan canceled.");
     error.name = "AbortError";
@@ -1231,20 +1230,19 @@
 
   window.cancelContainerOcrScan = async function cancelContainerOcrScan(options = {}) {
     activeScanId += 1;
-    const wasRunning = scanRunning;
-    scanRunning = false;
+    const wasRunning = ocrScanRunning;
+    ocrScanRunning = false;
     ocrProgressEnabled = false;
-    if (wasRunning) await resetOcrWorker();
-    scanContainerOcrBtn.disabled = editLocked;
-    ocrScanCropBtn.disabled = editLocked;
+    updateOcrControls();
     if (!options.quiet && wasRunning) {
       setOcrStatus("OCR scan canceled. Take another photo or type manually.", "warning");
       setStatus("OCR scan canceled. Nothing was saved.", "warning");
     }
+    if (wasRunning) await resetOcrWorker();
   };
 
   scanContainerNumberFromImageData = async function scanContainerNumberFromImageDataAdvanced(originalImageData) {
-    if (!originalImageData) return;
+    if (!originalImageData || ocrScanRunning || ocrCropState?.presetKey !== activeCloudPresetKey) return;
     if (requireUnlocked("scan a container number")) return;
     if (typeof Tesseract === "undefined" || !Tesseract.createWorker) {
       setOcrStatus("OCR did not load. Reopen the app after one successful online visit.", "error");
@@ -1254,10 +1252,10 @@
     }
 
     const scanId = ++activeScanId;
-    scanRunning = true;
+    const orientation = ocrCropOrientation;
+    ocrScanRunning = true;
     ocrProgressEnabled = true;
-    scanContainerOcrBtn.disabled = true;
-    ocrScanCropBtn.disabled = true;
+    updateOcrControls();
     resetOcrReview();
     showSuggestions([]);
     showDisputedCharacterPreviews([]);
@@ -1276,7 +1274,7 @@
       }
       const qualityNote = quality.note;
       const attemptGroups = [];
-      if (ocrCropOrientation === "vertical") {
+      if (orientation === "vertical") {
         const clockwise = await rotateImageDataUrl(originalImageData, 90);
         confirmActiveScan(scanId);
         const counterclockwise = await rotateImageDataUrl(originalImageData, -90);
@@ -1502,10 +1500,10 @@
       setStatus("OCR failed. Type the container number manually or try another photo.", "error");
     } finally {
       if (scanId === activeScanId) {
-        scanRunning = false;
+        ocrScanRunning = false;
         ocrProgressEnabled = false;
-        scanContainerOcrBtn.disabled = editLocked;
-        ocrScanCropBtn.disabled = editLocked;
+        updateOcrControls();
+        if (!ocrReviewPanel.hidden && !ocrUseVerifiedBtn.disabled) ocrUseVerifiedBtn.focus();
       }
     }
   };
