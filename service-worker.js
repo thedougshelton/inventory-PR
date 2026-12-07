@@ -1,7 +1,8 @@
-const CACHE_NAME = "packrat-inventory-v5-runtime-71";
+const CACHE_NAME = "packrat-inventory-v5-runtime-72";
 const APP_PATHS = [
   "./",
   "./index.html",
+  "./inventory-storage.js?v=72",
   "./ocr-priority-patch.js?v=71",
   "./ocr-hard-rules.js?v=68",
   "./xlsx-photo-embed.js?v=68",

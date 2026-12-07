@@ -16,6 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
+  <script src="./inventory-storage.js?v=72"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -606,6 +607,7 @@
     }
 
     .ocr-feature[hidden],
+    .ocr-draft-actions[hidden],
     .update-banner[hidden] {
       display: none !important;
     }
@@ -1065,6 +1067,17 @@
       margin-top: 8px;
     }
 
+    .local-recovery-choice,
+    #localRecoveryStatus {
+      grid-column: 1 / -1;
+      min-width: 0;
+    }
+
+    #localRecoverySelect {
+      min-width: 0;
+      min-height: 44px;
+    }
+
     .cloud-history {
       margin-top: 8px;
       border: 1px solid var(--border);
@@ -1214,7 +1227,7 @@
       color: var(--success);
     }
 
-    .collapsible-section summary.section-toggle {
+    .collapsible-section > summary.section-toggle {
       list-style: none;
       cursor: pointer;
       border: 1px solid var(--border);
@@ -1227,11 +1240,11 @@
       user-select: none;
     }
 
-    .collapsible-section summary.section-toggle::-webkit-details-marker {
+    .collapsible-section > summary.section-toggle::-webkit-details-marker {
       display: none;
     }
 
-    .collapsible-section summary.section-toggle::after {
+    .collapsible-section > summary.section-toggle::after {
       content: "Open";
       float: right;
       color: var(--muted);
@@ -1240,7 +1253,7 @@
       margin-top: 2px;
     }
 
-    .collapsible-section[open] summary.section-toggle::after {
+    .collapsible-section[open] > summary.section-toggle::after {
       content: "Close";
     }
 
@@ -1351,6 +1364,7 @@
     }
 
     body.entry-mode .notes-group,
+    body.entry-mode #toggleImportPanelBtn,
     body.entry-mode .entry-card .actions {
       display: none;
     }
@@ -1543,7 +1557,8 @@
   </style>
 </head>
 <body>
-  <main class="wrap">
+  <div class="wrap" id="auditStorageNotice" role="status">Opening inventory storage…</div>
+  <main class="wrap" id="inventoryApp" inert>
     <header>
       <h1>Pack Rat Tampa Inventory Entry - Doug Shelton Vol 1</h1>
       <div class="top-status">
@@ -1633,8 +1648,15 @@
         <div id="cloudSyncStatus" class="status info">CLOUD SYNC IS READY FOR TAMPA.</div>
         <div id="storageHealth" class="status info">DEVICE STORAGE: CHECKING...</div>
         <div class="cloud-safety-grid">
-          <button id="restoreLastChangeBtn" type="button">Restore Last Change</button>
-          <div id="localRecoveryStatus" class="status info">NO RECOVERABLE CHANGE SAVED.</div>
+          <div class="local-recovery-choice">
+            <label for="localRecoverySelect">Recovery copy</label>
+            <select id="localRecoverySelect" disabled>
+              <option value="">No recovery copies saved</option>
+            </select>
+          </div>
+          <button id="saveRecoveryCopyBtn" type="button">Save Recovery Copy</button>
+          <button id="restoreLastChangeBtn" type="button" disabled>Restore Selected Copy</button>
+          <div id="localRecoveryStatus" class="status info" role="status">NO RECOVERY COPIES SAVED.</div>
         </div>
         <details id="cloudHistoryDetails" class="cloud-history">
           <summary>Cloud Save History</summary>
@@ -1731,12 +1753,17 @@
           <button id="scanContainerOcrBtn" type="button">Scan Container Number With Camera</button>
           <button id="chooseContainerOcrPhotoBtn" type="button">Choose Photo to Scan</button>
         </div>
+        <div id="ocrDraftActions" class="photo-source-actions ocr-draft-actions" hidden>
+          <button id="ocrResumeDraftBtn" type="button">Resume Unfinished Scan</button>
+          <button id="ocrDiscardDraftBtn" type="button">Discard Scan Draft</button>
+        </div>
         <input id="ocrPhotoInput" type="file" accept="image/*" capture="environment" hidden />
         <input id="ocrLibraryInput" type="file" accept="image/*" hidden />
-        <div id="ocrStatus" class="unit-photo-status" role="status">THE APP DOES NOT AUTO-SUBSTITUTE CHARACTERS. PHOTO VERIFICATION IS REQUIRED BEFORE USE.</div>
+        <div id="ocrStatus" class="unit-photo-status" role="status">COMPARE ALL SIX CHARACTERS WITH THE PHOTO BEFORE SAVING A SCANNED NUMBER.</div>
+        <div id="ocrDraftWarning" class="unit-photo-status warning" role="status" hidden></div>
         <div id="ocrCropPanel" class="ocr-crop-panel" hidden>
           <div class="ocr-crop-canvas-wrap">
-            <canvas id="ocrCropCanvas"></canvas>
+            <canvas id="ocrCropCanvas" tabindex="0" aria-label="Container photo preview. Zoom in, then use the arrow keys to move the photo."></canvas>
           </div>
           <div class="ocr-crop-controls">
             <button id="ocrZoomOutBtn" type="button">Zoom Out</button>
@@ -1795,16 +1822,17 @@
         <button id="unlockBtn" type="button">Unlock Editing</button>
       </div>
 
+      <button id="toggleImportPanelBtn" class="keyboard-toggle" type="button" aria-expanded="false" aria-controls="importPanel">Open Backup Import</button>
       <div id="importPanel" class="compact-import-panel" hidden>
         <div class="list-head">
-          <h2>Hidden Import Tools</h2>
+          <h2>Backup Import</h2>
           <span class="small">JSON, TXT, CSV, OR XLSX</span>
         </div>
         <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-controls="backupFileInput">
           <strong>Drop backup file here</strong>
           <span class="small">OR CLICK TO CHOOSE JSON, TXT, CSV, OR XLSX</span>
         </div>
-        <input id="backupFileInput" type="file" accept=".json,.txt,.csv,.xlsx,application/json,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+        <input id="backupFileInput" type="file" accept=".json,.txt,.csv,.xlsx,application/json,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Backup file" />
         <div class="actions two">
           <button id="importBackupBtn" type="button">Preview Selected File</button>
           <button id="clearFileBtn" type="button">Clear Selected File</button>
@@ -2021,11 +2049,12 @@
     const CLOUD_ANON_KEY = "warehouse_inventory_cloud_anon_key_v1";
     const CLOUD_SYNC_NAME_KEY = "warehouse_inventory_cloud_sync_name_v1";
     const CLOUD_FUNCTION = "inventory-cloud";
+    const CLOUD_MAX_PAYLOAD_BYTES = 4_750_000;
     const DEFAULT_CLOUD_URL = "https://yxrqclpcggymogksaksx.supabase.co";
     const DEFAULT_CLOUD_PUBLISHABLE_KEY = "sb_publishable_0DGNrasYAczpaQS95MFJcg_GUVLej-Z";
     const DEFAULT_CLOUD_SYNC_NAME = "TAMPA_MONTHLY_AUDIT";
-    const PHOTO_STORAGE_SOFT_LIMIT_CHARS = 3000000;
-    const LOCAL_STORAGE_RECOVERY_LIMIT_CHARS = 4500000;
+    const AUDIT_FORM_OVERLAY_PREFIX = "warehouse_inventory_form_overlay_v1_";
+    const AUDIT_REVISION_SIGNAL_KEY = "warehouse_inventory_revision_signal_v1";
     const CLOUD_PRESET_KEY = "warehouse_inventory_cloud_preset_v1";
     const CLOUD_PRESETS = {
       tampa: {
@@ -2069,6 +2098,7 @@
     const saveCloudEntryModeBtn = document.getElementById("saveCloudEntryModeBtn");
     const unlockBtn = document.getElementById("unlockBtn");
     const importPanel = document.getElementById("importPanel");
+    const toggleImportPanelBtn = document.getElementById("toggleImportPanelBtn");
     const entryModeBtn = document.getElementById("entryModeBtn");
 
     const backupFileInput = document.getElementById("backupFileInput");
@@ -2108,6 +2138,8 @@
     const cloudSaveBadge = document.getElementById("cloudSaveBadge");
     const entryModeCloudSaveBadge = document.getElementById("entryModeCloudSaveBadge");
     const storageHealth = document.getElementById("storageHealth");
+    const localRecoverySelect = document.getElementById("localRecoverySelect");
+    const saveRecoveryCopyBtn = document.getElementById("saveRecoveryCopyBtn");
     const restoreLastChangeBtn = document.getElementById("restoreLastChangeBtn");
     const localRecoveryStatus = document.getElementById("localRecoveryStatus");
     const cloudHistoryDetails = document.getElementById("cloudHistoryDetails");
@@ -2146,6 +2178,10 @@
     const containerKeyboard = document.getElementById("containerKeyboard");
     const scanContainerOcrBtn = document.getElementById("scanContainerOcrBtn");
     const chooseContainerOcrPhotoBtn = document.getElementById("chooseContainerOcrPhotoBtn");
+    const ocrDraftActions = document.getElementById("ocrDraftActions");
+    const ocrResumeDraftBtn = document.getElementById("ocrResumeDraftBtn");
+    const ocrDiscardDraftBtn = document.getElementById("ocrDiscardDraftBtn");
+    const ocrDraftWarning = document.getElementById("ocrDraftWarning");
     const ocrPhotoInput = document.getElementById("ocrPhotoInput");
     const ocrLibraryInput = document.getElementById("ocrLibraryInput");
     const ocrStatus = document.getElementById("ocrStatus");
@@ -2181,21 +2217,27 @@
     const activeEntriesDetails = document.getElementById("activeEntriesDetails");
     const deletedEntriesDetails = document.getElementById("deletedEntriesDetails");
 
-    cloudPresetSelect.value = CLOUD_PRESETS[localStorage.getItem(CLOUD_PRESET_KEY)] ? localStorage.getItem(CLOUD_PRESET_KEY) : "tampa";
+    const savedCloudPreset = readSmallStorageItem(CLOUD_PRESET_KEY);
+    cloudPresetSelect.value = CLOUD_PRESETS[savedCloudPreset] ? savedCloudPreset : "tampa";
     let activeCloudPresetKey = selectedCloudPresetKey();
+    let auditStorageReady = false;
+    let auditWritePending = false;
+    const staleAuditPresets = new Set();
+    const auditRevisionChannel = typeof BroadcastChannel === "function"
+      ? new BroadcastChannel("packrat-inventory-audit-revisions") : null;
 
-    let entries = loadEntries();
-    let deletedEntries = loadDeletedEntries();
-    let occupiedMaster = loadOccupiedMaster();
-    let duplicateBlocks = loadDuplicateBlocks();
-    let nextSequence = loadNextSequence();
-    let lastSavedAt = loadLastSavedAt();
-    let lastCloudSavedAt = loadLastCloudSavedAt();
-    let lastCloudSaveSignature = loadCloudSaveSignature();
-    let lastCloudRemoteUpdatedAt = loadLastCloudRemoteUpdatedAt();
+    let entries = [];
+    let deletedEntries = [];
+    let occupiedMaster = emptyOccupiedMaster();
+    let duplicateBlocks = 0;
+    let nextSequence = 1;
+    let lastSavedAt = "";
+    let lastCloudSavedAt = "";
+    let lastCloudSaveSignature = "";
+    let lastCloudRemoteUpdatedAt = "";
     let cloudActionInProgress = false;
-    let finalExportSignature = loadFinalExportSignature();
-    let editLocked = loadEditLocked();
+    let finalExportSignature = "";
+    let editLocked = false;
     let editingSequence = null;
     let pendingDeleteSequence = null;
     let pendingImport = null;
@@ -2212,20 +2254,15 @@
     let pendingOcrPicker = null;
     let ocrPhotoRequest = null;
     let ocrCropState = null;
+    let ocrCropDragPoint = null;
     let ocrCropOrientation = "horizontal";
     let ocrWorkerState = null;
     let ocrProgressEnabled = false;
     let ocrScanRunning = false;
-
-    sessionNameInput.value = loadSessionName();
-    employeeInitialsInput.value = loadEmployeeInitials();
-    applyEntryFormState();
-    updateCloudActionLabels();
-
-    if (localStorage.getItem(ENTRY_MODE_KEY) === "true") {
-      document.body.classList.add("entry-mode");
-      containerEntryDetails.open = true;
-    }
+    let ocrSavingEntry = false;
+    let ocrDraftDatabase = null;
+    let storedOcrDraft = null;
+    let ocrDraftRead = 0;
 
     function defaultSessionName() {
       const now = new Date();
@@ -2237,16 +2274,12 @@
     }
 
     function loadSessionName(presetKey = selectedCloudPresetKey()) {
-      const saved = localStorage.getItem(sessionNameStorageKey(presetKey));
-      const legacySaved = presetKey === "tampa" ? localStorage.getItem(SESSION_KEY) : null;
-      return normalizeUpperText(saved || legacySaved || defaultSessionName());
+      const keys = [sessionNameStorageKey(presetKey), ...legacyKeysForPreset(presetKey, [SESSION_KEY])];
+      return normalizeUpperText(loadAuditFormOverlay(presetKey)?.sessionName || firstAuditValue(presetKey, keys) || defaultSessionName());
     }
 
     function saveSessionName(presetKey = selectedCloudPresetKey()) {
-      const value = normalizeUpperText(sessionNameInput.value.trim() || defaultSessionName());
-      const ok = safeSetItem(sessionNameStorageKey(presetKey), value);
-      if (ok && presetKey === "tampa") removeLocalStorageKeysQuietly([SESSION_KEY]);
-      return ok;
+      return saveAuditFormOverlay(presetKey);
     }
 
     function employeeInitialsStorageKey(presetKey = selectedCloudPresetKey()) {
@@ -2254,16 +2287,35 @@
     }
 
     function loadEmployeeInitials(presetKey = selectedCloudPresetKey()) {
-      const saved = localStorage.getItem(employeeInitialsStorageKey(presetKey));
-      const legacySaved = presetKey === "tampa" ? localStorage.getItem(INITIALS_KEY) : null;
-      return normalizeInitials(saved || legacySaved || "");
+      const keys = [employeeInitialsStorageKey(presetKey), ...legacyKeysForPreset(presetKey, [INITIALS_KEY])];
+      return normalizeInitials(loadAuditFormOverlay(presetKey)?.employeeInitials ?? firstAuditValue(presetKey, keys) ?? "");
     }
 
     function saveEmployeeInitials(presetKey = selectedCloudPresetKey()) {
-      const value = normalizeInitials(employeeInitialsInput.value.trim());
-      const ok = safeSetItem(employeeInitialsStorageKey(presetKey), value);
-      if (ok && presetKey === "tampa") removeLocalStorageKeysQuietly([INITIALS_KEY]);
-      return ok;
+      return saveAuditFormOverlay(presetKey);
+    }
+
+    function readSmallStorageItem(key) {
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
+
+    function loadAuditFormOverlay(presetKey) {
+      if (!auditStorageReady) return null;
+      try {
+        const overlay = JSON.parse(readSmallStorageItem(AUDIT_FORM_OVERLAY_PREFIX + presetKey) || "null");
+        return overlay?.revision === inventoryStorage.getAuditRevision(presetKey) ? overlay : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveAuditFormOverlay(presetKey) {
+      if (!auditStorageReady || auditWritePending || staleAuditPresets.has(presetKey)) return false;
+      return safeSetItem(AUDIT_FORM_OVERLAY_PREFIX + presetKey, JSON.stringify({
+        revision: inventoryStorage.getAuditRevision(presetKey),
+        sessionName: normalizeUpperText(sessionNameInput.value.trim() || defaultSessionName()),
+        employeeInitials: normalizeInitials(employeeInitialsInput.value.trim())
+      }));
     }
 
     function firstLocalStorageValue(keys) {
@@ -2274,8 +2326,13 @@
       return null;
     }
 
-    function loadNumberFromKeys(keys, fallback) {
-      const raw = firstLocalStorageValue(keys);
+    function firstAuditValue(presetKey, keys) {
+      if (auditStorageReady) return inventoryStorage.getValue(presetKey, keys[0]);
+      try { return firstLocalStorageValue(keys); } catch { return null; }
+    }
+
+    function loadNumberFromKeys(presetKey, keys, fallback) {
+      const raw = firstAuditValue(presetKey, keys);
       const number = Number(raw);
       return Number.isFinite(number) ? number : fallback;
     }
@@ -2311,6 +2368,10 @@
     }
 
     function saveEntryFormState(presetKey = selectedCloudPresetKey()) {
+      if (staleAuditPresets.has(presetKey)) {
+        setStatus("This audit changed in another tab. Copy any unsaved draft text, then refresh this tab before continuing.", "warning");
+        return false;
+      }
       return safeSetItem(entryFormStateStorageKey(presetKey), JSON.stringify({
         size: sizeSelect.value || "12 ft",
         condition: getRadioValue("containerCondition") || "Good",
@@ -2366,7 +2427,7 @@
 
     function loadEntries(presetKey = selectedCloudPresetKey()) {
       try {
-        const raw = firstLocalStorageValue([
+        const raw = firstAuditValue(presetKey, [
           auditStorageKey(STORAGE_KEY_PREFIX, presetKey),
           ...legacyKeysForPreset(presetKey, [STORAGE_KEY, ...OLD_KEYS])
         ]);
@@ -2385,7 +2446,7 @@
 
     function loadDeletedEntries(presetKey = selectedCloudPresetKey()) {
       try {
-        const raw = firstLocalStorageValue([
+        const raw = firstAuditValue(presetKey, [
           auditStorageKey(DELETED_KEY_PREFIX, presetKey),
           ...legacyKeysForPreset(presetKey, [DELETED_KEY, ...OLD_DELETED_KEYS])
         ]);
@@ -2438,12 +2499,10 @@
       };
     }
 
-    function loadOccupiedMaster() {
+    function loadOccupiedMaster(presetKey = selectedCloudPresetKey()) {
       try {
-        const presetKey = selectedCloudPresetKey();
-        const saved = localStorage.getItem(occupiedMasterStorageKey(presetKey));
-        const legacySaved = presetKey === "tampa" ? localStorage.getItem(MONTHLY_OCCUPIED_KEY) : null;
-        const parsed = JSON.parse(saved || legacySaved || "{}");
+        const saved = firstAuditValue(presetKey, [occupiedMasterStorageKey(presetKey), ...legacyKeysForPreset(presetKey, [MONTHLY_OCCUPIED_KEY])]);
+        const parsed = JSON.parse(saved || "{}");
         return cleanOccupiedMaster(parsed);
       } catch {
         return emptyOccupiedMaster();
@@ -2451,7 +2510,7 @@
     }
 
     function loadNextSequence(presetKey = selectedCloudPresetKey(), activeItems = entries, deletedItems = deletedEntries) {
-      const savedNext = loadNumberFromKeys([
+      const savedNext = loadNumberFromKeys(presetKey, [
         auditStorageKey(NEXT_SEQUENCE_KEY_PREFIX, presetKey),
         ...legacyKeysForPreset(presetKey, [NEXT_SEQUENCE_KEY, ...OLD_NEXT_KEYS])
       ], 0);
@@ -2467,29 +2526,29 @@
     }
 
     function loadDuplicateBlocks(presetKey = selectedCloudPresetKey()) {
-      return loadNumberFromKeys([
+      return loadNumberFromKeys(presetKey, [
         auditStorageKey(DUPE_KEY_PREFIX, presetKey),
         ...legacyKeysForPreset(presetKey, [DUPE_KEY, ...OLD_DUPE_KEYS])
       ], 0);
     }
 
     function loadLastSavedAt(presetKey = selectedCloudPresetKey()) {
-      return firstLocalStorageValue([
+      return firstAuditValue(presetKey, [
         auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey),
         ...legacyKeysForPreset(presetKey, [LAST_SAVED_KEY])
       ]) || "";
     }
 
     function loadLastCloudSavedAt(presetKey = selectedCloudPresetKey()) {
-      return localStorage.getItem(auditStorageKey(LAST_CLOUD_SAVED_KEY_PREFIX, presetKey)) || "";
+      return readSmallStorageItem(auditStorageKey(LAST_CLOUD_SAVED_KEY_PREFIX, presetKey)) || "";
     }
 
     function loadCloudSaveSignature(presetKey = selectedCloudPresetKey()) {
-      return localStorage.getItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, presetKey)) || "";
+      return readSmallStorageItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, presetKey)) || "";
     }
 
     function loadLastCloudRemoteUpdatedAt(presetKey = selectedCloudPresetKey()) {
-      return localStorage.getItem(auditStorageKey(LAST_CLOUD_REMOTE_UPDATED_KEY_PREFIX, presetKey)) || "";
+      return readSmallStorageItem(auditStorageKey(LAST_CLOUD_REMOTE_UPDATED_KEY_PREFIX, presetKey)) || "";
     }
 
     function saveCloudRemoteUpdatedAt(value, presetKey = selectedCloudPresetKey()) {
@@ -2500,14 +2559,14 @@
     }
 
     function loadFinalExportSignature(presetKey = selectedCloudPresetKey()) {
-      return firstLocalStorageValue([
+      return firstAuditValue(presetKey, [
         auditStorageKey(FINAL_EXPORT_SIGNATURE_KEY_PREFIX, presetKey),
         ...legacyKeysForPreset(presetKey, [FINAL_EXPORT_SIGNATURE_KEY])
       ]) || "";
     }
 
     function loadEditLocked(presetKey = selectedCloudPresetKey()) {
-      return firstLocalStorageValue([
+      return firstAuditValue(presetKey, [
         auditStorageKey(EDIT_LOCKED_KEY_PREFIX, presetKey),
         ...legacyKeysForPreset(presetKey, [EDIT_LOCKED_KEY])
       ]) === "true";
@@ -2530,7 +2589,7 @@
 
     function reportStorageFailure() {
       savedText.textContent = "Save failed on this device";
-      setStatus("Save failed because this device's browser storage is full or blocked. The last change was canceled. Save to cloud before continuing.", "error");
+      setStatus("This device could not save the change. Check available browser storage and export a backup before changing storage settings.", "error");
     }
 
     function removeLocalStorageKeysQuietly(keys) {
@@ -2581,20 +2640,74 @@
       ];
     }
 
-    function projectedLocalStorageChars(pairs) {
-      const replacements = new Map(pairs);
-      let total = 0;
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        if (key === null) continue;
-        const value = replacements.has(key) ? replacements.get(key) : localStorage.getItem(key) || "";
-        total += key.length + String(value).length;
-        replacements.delete(key);
+    function legacyAuditForMigration(presetKey) {
+      const candidates = [
+        [auditStorageKey(STORAGE_KEY_PREFIX, presetKey), STORAGE_KEY, ...OLD_KEYS],
+        [auditStorageKey(DELETED_KEY_PREFIX, presetKey), DELETED_KEY, ...OLD_DELETED_KEYS],
+        [auditStorageKey(DUPE_KEY_PREFIX, presetKey), DUPE_KEY, ...OLD_DUPE_KEYS],
+        [auditStorageKey(NEXT_SEQUENCE_KEY_PREFIX, presetKey), NEXT_SEQUENCE_KEY, ...OLD_NEXT_KEYS],
+        [auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey), LAST_SAVED_KEY],
+        [auditStorageKey(EDIT_LOCKED_KEY_PREFIX, presetKey), EDIT_LOCKED_KEY],
+        [auditStorageKey(FINAL_EXPORT_SIGNATURE_KEY_PREFIX, presetKey), FINAL_EXPORT_SIGNATURE_KEY],
+        [sessionNameStorageKey(presetKey), SESSION_KEY],
+        [employeeInitialsStorageKey(presetKey), INITIALS_KEY],
+        [occupiedMasterStorageKey(presetKey), MONTHLY_OCCUPIED_KEY]
+      ];
+      const values = Object.fromEntries(candidates.map(([key, ...olderKeys]) => [
+        key, firstLocalStorageValue([key, ...legacyKeysForPreset(presetKey, olderKeys)])
+      ]));
+      const recoveries = [];
+      const rawBackup = firstLocalStorageValue([recoveryStorageKey(presetKey)]);
+      if (rawBackup) {
+        try {
+          const backup = JSON.parse(rawBackup);
+          if (backup && Array.isArray(backup.entries) && Array.isArray(backup.deletedEntries)) recoveries.push(backup);
+        } catch {
+          // The legacy backup remains available in its original browser storage.
+        }
       }
-      replacements.forEach((value, key) => {
-        total += key.length + String(value).length;
-      });
-      return total;
+      return { presetKey, values, recoveries };
+    }
+
+    function loadAuditForPreset(presetKey) {
+      entries = loadEntries(presetKey);
+      deletedEntries = loadDeletedEntries(presetKey);
+      occupiedMaster = loadOccupiedMaster(presetKey);
+      duplicateBlocks = loadDuplicateBlocks(presetKey);
+      nextSequence = loadNextSequence(presetKey);
+      lastSavedAt = loadLastSavedAt(presetKey);
+      lastCloudSavedAt = loadLastCloudSavedAt(presetKey);
+      lastCloudSaveSignature = loadCloudSaveSignature(presetKey);
+      lastCloudRemoteUpdatedAt = loadLastCloudRemoteUpdatedAt(presetKey);
+      finalExportSignature = loadFinalExportSignature(presetKey);
+      editLocked = loadEditLocked(presetKey);
+      sessionNameInput.value = loadSessionName(presetKey);
+      employeeInitialsInput.value = loadEmployeeInitials(presetKey);
+      applyEntryFormState(presetKey);
+    }
+
+    function noteAuditRevision(message) {
+      if (!auditStorageReady || !Object.hasOwn(CLOUD_PRESETS, message?.presetKey || "")) return;
+      const known = inventoryStorage.getAuditRevision(message.presetKey);
+      if (!Number.isSafeInteger(message.revision) || message.revision <= known || staleAuditPresets.has(message.presetKey)) return;
+      staleAuditPresets.add(message.presetKey);
+      if (message.presetKey === activeCloudPresetKey) {
+        renderLockState();
+        renderRecoveryStatus();
+      }
+    }
+
+    auditRevisionChannel?.addEventListener("message", event => noteAuditRevision(event.data));
+    window.addEventListener("storage", event => {
+      if (event.key === AUDIT_REVISION_SIGNAL_KEY) {
+        try { noteAuditRevision(JSON.parse(event.newValue || "null")); } catch {}
+      }
+    });
+
+    function announceAuditRevision(presetKey) {
+      const message = { presetKey, revision: inventoryStorage.getAuditRevision(presetKey) };
+      try { auditRevisionChannel?.postMessage(message); } catch {}
+      try { localStorage.setItem(AUDIT_REVISION_SIGNAL_KEY, JSON.stringify(message)); } catch {}
     }
 
     function captureAuditState() {
@@ -2623,16 +2736,24 @@
       lastSavedAt = snapshot.lastSavedAt;
       finalExportSignature = snapshot.finalExportSignature;
       editLocked = snapshot.editLocked;
-      input.value = snapshot.inputValue;
-      notesInput.value = snapshot.notesValue;
       sessionNameInput.value = snapshot.sessionName;
       employeeInitialsInput.value = snapshot.employeeInitials;
     }
 
     function ensureCurrentAudit(presetKey = selectedCloudPresetKey()) {
-      if (loadLastSavedAt(presetKey) === lastSavedAt) return true;
-      setStatus("This audit changed in another tab. Copy any draft text and refresh this tab before continuing.", "warning");
-      return false;
+      if (!auditStorageReady) {
+        setStatus("Inventory storage is unavailable. Reopen the app before making changes.", "error");
+        return false;
+      }
+      if (auditWritePending) {
+        setStatus("Wait for this device to finish saving and try again.", "info");
+        return false;
+      }
+      if (staleAuditPresets.has(presetKey)) {
+        setStatus("This audit changed in another tab. Copy any unsaved draft text, then refresh this tab before continuing.", "warning");
+        return false;
+      }
+      return true;
     }
 
     function nextAuditSaveTime() {
@@ -2640,46 +2761,58 @@
       return new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
     }
 
-    function saveEntries(presetKey = selectedCloudPresetKey(), options = {}) {
+    async function persistAudit(presetKey, commit) {
+      if (!ensureCurrentAudit(presetKey)) return false;
+      auditWritePending = true;
+      try {
+        const committed = await commit(inventoryStorage.getAuditRevision(presetKey));
+        if (!committed) {
+          staleAuditPresets.add(presetKey);
+          if (presetKey === activeCloudPresetKey) renderLockState();
+          setStatus("This audit changed in another tab. Copy any unsaved draft text, then refresh this tab before continuing.", "warning");
+          return false;
+        }
+        announceAuditRevision(presetKey);
+        return true;
+      } catch {
+        reportStorageFailure();
+        return false;
+      } finally {
+        auditWritePending = false;
+      }
+    }
+
+    async function saveEntries(presetKey = selectedCloudPresetKey(), options = {}) {
       if (!ensureCurrentAudit(presetKey)) return false;
       const nextLastSavedAt = options.updateLastSaved === false ? lastSavedAt : nextAuditSaveTime();
       const pairs = auditStoragePairs(presetKey, nextLastSavedAt);
       if (options.includeOccupiedMaster) {
         pairs.push([occupiedMasterStorageKey(presetKey), JSON.stringify(occupiedMaster)]);
       }
-      const ok = writeLocalStorageBatch(pairs);
-      if (ok) lastSavedAt = nextLastSavedAt;
+      const ok = await persistAudit(presetKey, revision => inventoryStorage.writeAudit(presetKey, revision, pairs));
       if (ok) {
+        lastSavedAt = nextLastSavedAt;
         savedText.textContent = "Saved on this device";
-        if (presetKey === "tampa") {
-          removeLocalStorageKeysQuietly([
-            STORAGE_KEY,
-            DELETED_KEY,
-            DUPE_KEY,
-            NEXT_SEQUENCE_KEY,
-            LAST_SAVED_KEY,
-            EDIT_LOCKED_KEY,
-            FINAL_EXPORT_SIGNATURE_KEY,
-            ...OLD_KEYS,
-            ...OLD_DELETED_KEYS,
-            ...OLD_DUPE_KEYS,
-            ...OLD_NEXT_KEYS
-          ]);
-        }
       }
       return ok;
     }
 
     function saveOccupiedMaster() {
-      const presetKey = selectedCloudPresetKey();
-      if (!ensureCurrentAudit(presetKey)) return false;
-      const savedAt = nextAuditSaveTime();
-      const ok = writeLocalStorageBatch([
-        [occupiedMasterStorageKey(presetKey), JSON.stringify(occupiedMaster)],
-        [auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey), savedAt]
-      ]);
-      if (ok) lastSavedAt = savedAt;
-      if (ok && presetKey === "tampa") removeLocalStorageKeysQuietly([MONTHLY_OCCUPIED_KEY]);
+      return saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: true });
+    }
+
+    async function appendAuditRecoveryCopy(presetKey, backup) {
+      const overlay = loadAuditFormOverlay(presetKey);
+      const ok = await persistAudit(presetKey, revision => inventoryStorage.appendRecoveryCopy(presetKey, revision, backup));
+      if (ok && overlay) {
+        try {
+          localStorage.setItem(AUDIT_FORM_OVERLAY_PREFIX + presetKey, JSON.stringify({
+            ...overlay, revision: inventoryStorage.getAuditRevision(presetKey)
+          }));
+        } catch {
+          // The recovery copy is already stored, including its session details.
+        }
+      }
       return ok;
     }
 
@@ -2766,6 +2899,147 @@
       return [...new Set(groups)].slice(0, 4);
     }
 
+    function openOcrDraftDatabase() {
+      if (!ocrDraftDatabase) {
+        ocrDraftDatabase = new Promise((resolve, reject) => {
+          const request = indexedDB.open("packrat-inventory-scan-drafts", 1);
+        let blocked = false;
+        request.onblocked = () => {
+          blocked = true;
+          reject(new Error("Close other inventory tabs, then reopen the scan."));
+        };
+          request.onupgradeneeded = () => request.result.createObjectStore("drafts", { keyPath: "presetKey" });
+          request.onsuccess = () => {
+            const database = request.result;
+          if (blocked) {
+            database.close();
+            return;
+          }
+            database.onversionchange = () => {
+              database.close();
+              ocrDraftDatabase = null;
+            };
+            resolve(database);
+          };
+          request.onerror = () => reject(request.error);
+        }).catch(error => {
+          ocrDraftDatabase = null;
+          throw error;
+        });
+      }
+      return ocrDraftDatabase;
+    }
+
+    async function readOcrDraft(presetKey) {
+      const database = await openOcrDraftDatabase();
+      return new Promise((resolve, reject) => {
+        const request = database.transaction("drafts").objectStore("drafts").get(presetKey);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    function ocrDraftReference(draft) {
+      return draft?.id ? { presetKey: draft.presetKey, id: draft.id, revision: draft.revision ?? 0 } : null;
+    }
+
+    function sameOcrDraftRevision(current, expected) {
+      return current?.presetKey === expected?.presetKey && current?.id === expected?.id && current?.revision === expected?.revision;
+    }
+
+    async function changeOcrDraft(presetKey, expected, replacement) {
+      const database = await openOcrDraftDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = database.transaction("drafts", "readwrite", { durability: "strict" });
+        const store = transaction.objectStore("drafts");
+        const request = store.get(presetKey);
+        let changed = false;
+        request.onsuccess = () => {
+          if (!sameOcrDraftRevision(ocrDraftReference(request.result), expected)) return;
+          if (replacement) store.put(replacement);
+          else store.delete(presetKey);
+          changed = true;
+        };
+        transaction.oncomplete = () => resolve(changed);
+        transaction.onabort = () => reject(transaction.error || new Error("The scan draft could not be saved."));
+      });
+    }
+
+    function setOcrDraftWarning(message) {
+      ocrDraftWarning.textContent = message;
+      ocrDraftWarning.hidden = !message;
+    }
+
+    async function refreshStoredOcrDraft() {
+      const presetKey = activeCloudPresetKey;
+      const token = ++ocrDraftRead;
+      // Clear a different audit immediately, while keeping the current draft
+      // available during a refresh of the same audit.
+      if (storedOcrDraft?.presetKey !== presetKey) storedOcrDraft = null;
+      updateOcrControls();
+      try {
+        const draft = await readOcrDraft(presetKey);
+        if (token !== ocrDraftRead || presetKey !== activeCloudPresetKey) return;
+        storedOcrDraft = ocrDraftReference(draft);
+        if (storedOcrDraft && ocrCropPanel.hidden) containerEntryDetails.open = true;
+      } catch {
+        if (token !== ocrDraftRead || presetKey !== activeCloudPresetKey) return;
+        storedOcrDraft = null;
+      }
+      updateOcrControls();
+    }
+
+    function snapshotOcrDraft(state) {
+      return {
+        presetKey: state.presetKey,
+        id: state.id,
+        dataUrl: state.dataUrl,
+        orientation: ocrCropOrientation,
+        zoom: state.zoom,
+        offsetX: state.offsetX,
+        offsetY: state.offsetY,
+        reviewCode: ocrReviewPanel.hidden ? null : ocrReviewInput.value
+      };
+    }
+
+    function ocrDraftSettings(draft) {
+      return JSON.stringify([draft.orientation, draft.zoom, draft.offsetX, draft.offsetY, draft.reviewCode]);
+    }
+
+    function saveOcrDraftChanges() {
+      const state = ocrCropState;
+      if (!state?.stored || state.stale) return;
+      const draft = snapshotOcrDraft(state);
+      const settings = ocrDraftSettings(draft);
+      if (state.queuedSettings === settings) return;
+      state.queuedSettings = settings;
+      state.writeQueue = state.writeQueue.then(async () => {
+        if (state.stale) return;
+        const expected = ocrDraftReference(state);
+        const revision = expected.revision + 1;
+        try {
+          const saved = await changeOcrDraft(state.presetKey, expected, { ...draft, revision });
+          if (saved) {
+            state.revision = revision;
+            if (sameOcrDraftRevision(storedOcrDraft, expected)) storedOcrDraft = ocrDraftReference(state);
+            if (ocrCropState === state && state.queuedSettings === settings) setOcrDraftWarning("");
+          } else {
+            state.stale = true;
+            if (ocrCropState === state) {
+              setOcrDraftWarning("The saved scan draft changed in another tab. This crop is open on this page only.");
+            }
+          }
+        } catch {
+          if (state.queuedSettings === settings) {
+            state.queuedSettings = null;
+            if (ocrCropState === state) {
+              setOcrDraftWarning("These scan changes could not be saved on this device. Finish the scan before closing the page.");
+            }
+          }
+        }
+      });
+    }
+
     function setOcrStatus(message, type) {
       ocrStatus.textContent = normalizeUpperText(message);
       ocrStatus.className = "unit-photo-status" + (type ? " " + type : "");
@@ -2775,19 +3049,36 @@
       ocrReviewPanel.hidden = true;
       ocrReviewInput.value = "";
       ocrUseVerifiedBtn.disabled = true;
+      for (const id of ["ocrSuggestionButtons", "ocrCharacterPreviews"]) {
+        const panel = document.getElementById(id);
+        if (panel) {
+          panel.replaceChildren();
+          panel.hidden = true;
+        }
+      }
+      void saveOcrDraftChanges();
     }
 
     function updateOcrReviewButton() {
       const code = normalizeCode(ocrReviewInput.value || "");
       if (ocrReviewInput.value !== code) ocrReviewInput.value = code.slice(0, 6);
-      ocrUseVerifiedBtn.disabled = editLocked || ocrScanRunning || !ocrCropState || !isOcrContainerCode(code);
+      ocrUseVerifiedBtn.disabled = editLocked || ocrScanRunning || ocrSavingEntry || !ocrCropState || !isOcrContainerCode(code);
+      void saveOcrDraftChanges();
     }
 
     function updateOcrControls() {
-      scanContainerOcrBtn.disabled = chooseContainerOcrPhotoBtn.disabled = editLocked || ocrScanRunning;
-      [ocrZoomInBtn, ocrZoomOutBtn, ocrScanCropBtn, ...ocrOrientationButtons].forEach(button => {
-        button.disabled = editLocked || ocrScanRunning || !ocrCropState;
+      const photoBusy = Boolean(ocrPhotoRequest) || ocrScanRunning || ocrSavingEntry;
+      scanContainerOcrBtn.disabled = chooseContainerOcrPhotoBtn.disabled = editLocked || photoBusy;
+      ocrDraftActions.hidden = !storedOcrDraft || !ocrCropPanel.hidden;
+      ocrResumeDraftBtn.disabled = editLocked || ocrSavingEntry;
+      ocrDiscardDraftBtn.disabled = ocrSavingEntry;
+      const cropDisabled = editLocked || photoBusy || !ocrCropState;
+      ocrZoomOutBtn.disabled = cropDisabled || ocrCropState.zoom <= 1;
+      ocrZoomInBtn.disabled = cropDisabled || ocrCropState.zoom >= 6;
+      [ocrScanCropBtn, ...ocrOrientationButtons].forEach(button => {
+        button.disabled = cropDisabled;
       });
+      ocrCancelCropBtn.disabled = ocrSavingEntry;
       updateOcrReviewButton();
     }
 
@@ -2879,10 +3170,6 @@
 
     function auditPhotoCount() {
       return [...entries, ...deletedEntries].filter(item => item.photoDataUrl || item.photoThumbDataUrl).length;
-    }
-
-    function jsonSizeKb(value) {
-      return Math.round(JSON.stringify(value).length / 1024);
     }
 
     function cloudRowTime(row) {
@@ -2990,14 +3277,15 @@
       }
     }
 
-    function setOcrCropOrientation(orientation) {
+    function setOcrCropOrientation(orientation, resetCrop = true) {
       const nextOrientation = orientation === "vertical" ? "vertical" : "horizontal";
       const orientationChanged = nextOrientation !== ocrCropOrientation;
       ocrCropOrientation = nextOrientation;
-      if (ocrCropState && orientationChanged) {
+      if (ocrCropState && orientationChanged && resetCrop) {
         ocrCropState.zoom = 1;
         ocrCropState.offsetX = 0;
         ocrCropState.offsetY = 0;
+        resetOcrReview();
       }
       const wrap = ocrCropCanvas.closest(".ocr-crop-canvas-wrap");
       if (wrap) wrap.classList.toggle("vertical", ocrCropOrientation === "vertical");
@@ -3009,6 +3297,7 @@
       if (ocrCropState) {
         setOcrStatus("OCR box set to " + ocrCropOrientation + ". Fit the number inside the green box, then scan.", "info");
         renderOcrCropPreview();
+        updateOcrControls();
       }
     }
 
@@ -3045,16 +3334,20 @@
       return canvas.toDataURL("image/jpeg", 0.94);
     }
 
-    function resetOcrCrop() {
+    function resetOcrCrop(refreshDraft = true) {
       pendingOcrPicker = null;
       ocrPhotoRequest = null;
-      void window.cancelContainerOcrScan?.({ quiet: true });
       ocrCropState = null;
+      ocrCropDragPoint = null;
       ocrCropPanel.hidden = true;
+      void window.cancelContainerOcrScan?.({ quiet: true });
       ocrPhotoInput.value = "";
       ocrLibraryInput.value = "";
       resetOcrReview();
+      setOcrDraftWarning("");
+      if (storedOcrDraft?.presetKey !== activeCloudPresetKey) storedOcrDraft = null;
       updateOcrControls();
+      if (refreshDraft) void refreshStoredOcrDraft();
     }
 
     function ocrCropDrawBounds(state, canvas) {
@@ -3068,14 +3361,16 @@
       const drawHeight = state.image.height * scale;
       const maxOffsetX = Math.max(0, (drawWidth - canvas.width) / 2);
       const maxOffsetY = Math.max(0, (drawHeight - canvas.height) / 2);
-      state.offsetX = Math.max(-maxOffsetX, Math.min(maxOffsetX, state.offsetX));
-      state.offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, state.offsetY));
+      const offsetX = Math.max(-maxOffsetX, Math.min(maxOffsetX, state.offsetX * drawWidth));
+      const offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, state.offsetY * drawHeight));
       return {
         drawWidth,
         drawHeight,
-        drawX: (canvas.width - drawWidth) / 2 + state.offsetX,
-        drawY: (canvas.height - drawHeight) / 2 + state.offsetY,
-        scale
+        drawX: (canvas.width - drawWidth) / 2 + offsetX,
+        drawY: (canvas.height - drawHeight) / 2 + offsetY,
+        scale,
+        offsetX,
+        offsetY
       };
     }
 
@@ -3096,14 +3391,24 @@
 
     function zoomOcrCrop(multiplier) {
       if (!ocrCropState) return;
-      ocrCropState.zoom = Math.max(1, Math.min(6, ocrCropState.zoom * multiplier));
+      const zoom = Math.max(1, Math.min(6, ocrCropState.zoom * multiplier));
+      if (zoom === ocrCropState.zoom) return;
+      ocrCropState.zoom = zoom;
       renderOcrCropPreview();
+      resetOcrReview();
+      updateOcrControls();
     }
 
     function dragOcrCrop(deltaX, deltaY) {
       if (!ocrCropState) return;
-      ocrCropState.offsetX += deltaX;
-      ocrCropState.offsetY += deltaY;
+      const bounds = ocrCropDrawBounds(ocrCropState, ocrCropCanvas);
+      const rect = ocrCropCanvas.getBoundingClientRect();
+      ocrCropState.offsetX = (bounds.offsetX + deltaX * ocrCropCanvas.width / (rect.width || ocrCropCanvas.width)) / bounds.drawWidth;
+      ocrCropState.offsetY = (bounds.offsetY + deltaY * ocrCropCanvas.height / (rect.height || ocrCropCanvas.height)) / bounds.drawHeight;
+      const next = ocrCropDrawBounds(ocrCropState, ocrCropCanvas);
+      ocrCropState.offsetX = next.offsetX / next.drawWidth;
+      ocrCropState.offsetY = next.offsetY / next.drawHeight;
+      if (!ocrReviewPanel.hidden) resetOcrReview();
       renderOcrCropPreview();
     }
 
@@ -3146,8 +3451,10 @@
     }
 
     function chooseOcrPhoto(picker) {
-      if (ocrScanRunning || requireUnlocked("scan a container number")) return;
-      pendingOcrPicker = { picker, presetKey: activeCloudPresetKey };
+      if (ocrPhotoRequest || ocrScanRunning || ocrSavingEntry || requireUnlocked("scan a container number")) return;
+      const openState = ocrCropState?.stored && sameOcrDraftRevision(ocrDraftReference(ocrCropState), storedOcrDraft)
+        ? ocrCropState : null;
+      pendingOcrPicker = { picker, presetKey: activeCloudPresetKey, replacedDraft: storedOcrDraft, openState };
       picker.value = "";
       picker.click();
     }
@@ -3158,31 +3465,57 @@
       pendingOcrPicker = null;
       const file = picker.files?.[0];
       picker.value = "";
-      if (!file || selection.presetKey !== activeCloudPresetKey || requireUnlocked("scan a container number")) return;
+      if (!file || ocrSavingEntry || selection.presetKey !== activeCloudPresetKey || requireUnlocked("scan a container number")) return;
+      if (selection.replacedDraft && !confirm("Replace the unfinished scan for this audit with the new photo?")) return;
 
-      resetOcrCrop();
+      resetOcrCrop(false);
       ocrPhotoRequest = selection;
       ocrCropCanvas.width = ocrCropCanvas.width;
       ocrCropPanel.hidden = false;
       setOcrStatus("Preparing the selected photo…", "info");
+      updateOcrControls();
 
       try {
         const originalImageData = await prepareOcrSourcePhoto(file);
         if (ocrPhotoRequest !== selection) return;
         const image = await loadImageFromDataUrl(originalImageData);
         if (ocrPhotoRequest !== selection) return;
-        ocrCropState = {
+        const draft = {
           presetKey: selection.presetKey,
+          id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+          revision: 0,
           dataUrl: originalImageData,
-          image,
+          orientation: ocrCropOrientation,
           zoom: 1,
           offsetX: 0,
-          offsetY: 0
+          offsetY: 0,
+          reviewCode: null
         };
-        setOcrCropOrientation(ocrCropOrientation);
+        const state = showOcrDraft(draft, image);
+        try {
+          state.writeQueue = (async () => {
+            await selection.openState?.writeQueue;
+            if (ocrPhotoRequest !== selection) return false;
+            const expected = ocrDraftReference(selection.openState) || selection.replacedDraft;
+            const saved = await changeOcrDraft(draft.presetKey, expected, draft);
+            state.stored = saved;
+            return saved;
+          })();
+          const saved = await state.writeQueue;
+          if (ocrPhotoRequest !== selection) return;
+          if (saved) {
+            storedOcrDraft = ocrDraftReference(draft);
+            ocrDraftRead += 1;
+          } else {
+            setOcrDraftWarning("An unfinished scan already exists for this audit. This new photo is open on this page only.");
+            void refreshStoredOcrDraft();
+          }
+        } catch {
+          if (ocrPhotoRequest !== selection) return;
+          setOcrDraftWarning("This scan draft could not be saved on this device. Finish the scan before closing the page.");
+        }
         setOcrStatus("Zoom or drag the photo so the container number is inside the green box, then scan cropped photo.", "info");
         setStatus("OCR photo ready. Crop around the container number, then scan cropped photo.", "info");
-        requestAnimationFrame(renderOcrCropPreview);
       } catch (error) {
         if (ocrPhotoRequest !== selection) return;
         resetOcrCrop();
@@ -3194,6 +3527,98 @@
           ocrPhotoRequest = null;
           updateOcrControls();
         }
+      }
+    }
+
+    function showOcrDraft(draft, image, stored = false) {
+      const state = {
+        presetKey: draft.presetKey,
+        id: draft.id,
+        revision: draft.revision ?? 0,
+        dataUrl: draft.dataUrl,
+        image,
+        stored,
+        stale: false,
+        writeQueue: Promise.resolve(),
+        queuedSettings: ocrDraftSettings(draft),
+        zoom: Math.max(1, Math.min(6, Number(draft.zoom) || 1)),
+        offsetX: Number(draft.offsetX) || 0,
+        offsetY: Number(draft.offsetY) || 0
+      };
+      ocrCropState = state;
+      ocrCropPanel.hidden = false;
+      if (typeof draft.reviewCode === "string") {
+        ocrReviewPanel.hidden = false;
+        ocrReviewInput.value = normalizeCode(draft.reviewCode).slice(0, 6);
+      }
+      setOcrCropOrientation(draft.orientation, false);
+      updateOcrControls();
+      requestAnimationFrame(renderOcrCropPreview);
+      return state;
+    }
+
+    async function resumeOcrDraft() {
+      const target = storedOcrDraft;
+      if (!target || ocrSavingEntry || requireUnlocked("resume an unfinished scan")) return;
+      resetOcrCrop(false);
+      ocrPhotoRequest = target;
+      ocrCropCanvas.width = ocrCropCanvas.width;
+      ocrCropPanel.hidden = false;
+      setOcrStatus("Opening the unfinished scan…", "info");
+      updateOcrControls();
+      try {
+        const draft = await readOcrDraft(target.presetKey);
+        if (ocrPhotoRequest !== target) return;
+        if (!sameOcrDraftRevision(ocrDraftReference(draft), target)) {
+          throw new Error("The unfinished scan changed. Select the latest draft.");
+        }
+        if (!/^data:image\/(?:jpeg|png);base64,/i.test(draft.dataUrl || "")) {
+          throw new Error("The saved scan photo could not be opened. Choose another photo.");
+        }
+        const image = await loadImageFromDataUrl(draft.dataUrl);
+        if (ocrPhotoRequest !== target) return;
+        showOcrDraft(draft, image, true);
+        setOcrStatus("Unfinished scan resumed. Verify the photo before saving.", "info");
+      } catch (error) {
+        if (ocrPhotoRequest !== target) return;
+        resetOcrCrop();
+        setOcrStatus(error.message || "The unfinished scan could not be opened.", "warning");
+      } finally {
+        if (ocrPhotoRequest === target) {
+          ocrPhotoRequest = null;
+          updateOcrControls();
+        }
+      }
+    }
+
+    async function removeOcrDraft(target) {
+      if (!target?.id) return true;
+      try { await target.writeQueue; } catch {}
+      if (target.stored === false) return true;
+      return changeOcrDraft(target.presetKey, ocrDraftReference(target), null);
+    }
+
+    async function closeOcrDraft(target, message, type) {
+      const presetKey = activeCloudPresetKey;
+      if (target?.id === storedOcrDraft?.id) storedOcrDraft = null;
+      ocrDraftRead += 1;
+      resetOcrCrop(false);
+      try {
+        if (!await removeOcrDraft(target)) {
+          message = type === "success"
+            ? message + " A newer unfinished scan was kept."
+            : "A newer unfinished scan was kept. Resume it to review or discard it.";
+          if (type !== "success") type = "warning";
+        }
+      } catch {
+        message = type === "success"
+          ? message + " The stored scan draft could not be cleared."
+          : "The stored scan draft could not be cleared from this device.";
+        if (type !== "success") type = "warning";
+      }
+      if (activeCloudPresetKey === presetKey && !ocrCropState && !ocrPhotoRequest) {
+        setOcrStatus(message, type);
+        void refreshStoredOcrDraft();
       }
     }
 
@@ -3331,6 +3756,7 @@
       }
       if ((item.photoDataUrl || item.photoThumbDataUrl) && !confirm("Replace the saved photo for #" + item.sequence + " " + item.code + "?")) return;
       target.item = item;
+      target.code = item.code;
       pendingPhotoTarget = target;
       unitPhotoStatus.textContent = "PHOTO WILL ATTACH TO #" + item.sequence + " " + item.code + ".";
       picker.value = "";
@@ -3346,14 +3772,14 @@
 
       try {
         if (!file || requireUnlocked("add a photo")) return;
-        if (target.presetKey !== activeCloudPresetKey || photoTargetEntry(target) !== item) {
+        if (target.presetKey !== activeCloudPresetKey || photoTargetEntry(target) !== item || item.code !== target.code) {
           setStatus("The selected photo entry is no longer available. Choose Photo again.", "warning");
           return;
         }
         unitPhotoStatus.textContent = "Compressing photo for #" + item.sequence + " " + item.code + "...";
         const { photoDataUrl, photoThumbDataUrl } = await compressUnitPhotoVersions(file);
         if (pendingPhotoTarget !== target) return;
-        if (target.presetKey !== activeCloudPresetKey || photoTargetEntry(target) !== item) {
+        if (target.presetKey !== activeCloudPresetKey || photoTargetEntry(target) !== item || item.code !== target.code) {
           setStatus("The selected entry changed while the photo was being prepared. Choose Photo again.", "warning");
           return;
         }
@@ -3366,13 +3792,7 @@
         item.photoDataUrl = photoDataUrl;
         item.photoThumbDataUrl = photoThumbDataUrl;
         item.photoTakenAt = new Date().toISOString();
-        const projectedPairs = auditStoragePairs(selectedCloudPresetKey(), new Date().toISOString());
-        if (projectedLocalStorageChars(projectedPairs) > PHOTO_STORAGE_SOFT_LIMIT_CHARS) {
-          Object.assign(item, previousPhoto);
-          setStatus("Photo was not attached because this device is near its safe storage limit. Save the audit to cloud before adding more photos.", "warning");
-          return;
-        }
-        const saveOk = saveEntries();
+        const saveOk = await saveEntries();
         if (!saveOk) Object.assign(item, previousPhoto);
         if (saveOk) setStatus("Compressed photo saved for #" + item.sequence + " " + item.code + " (" + photoSizeKb(photoDataUrl) + " KB).", "success");
       } catch (error) {
@@ -3519,22 +3939,23 @@
       return Boolean(finalExportSignature) && finalExportSignature === currentSignature();
     }
 
-    function markFinalExportedAndLocked() {
+    async function markFinalExportedAndLocked() {
       const snapshot = captureAuditState();
       finalExportSignature = currentSignature();
       editLocked = true;
-      const ok = saveEntries();
+      const ok = await saveEntries();
       if (!ok) restoreAuditState(snapshot);
       return ok;
     }
 
     function requireUnlocked(actionText) {
+      if (!ensureCurrentAudit()) return true;
       if (!editLocked) return false;
       setStatus("Editing is locked after final export. Unlock editing before you " + actionText + ".", "error");
       return true;
     }
 
-    function addEntry(scannedCode = "") {
+    async function addEntry(scannedCode = "") {
       if (requireUnlocked("add another entry")) return false;
 
       const draftCode = normalizeCode(input.value);
@@ -3579,7 +4000,7 @@
       if (existing) {
         const snapshot = captureAuditState();
         duplicateBlocks += 1;
-        const saveOk = saveEntries();
+        const saveOk = await saveEntries();
         if (!saveOk) {
           restoreAuditState(snapshot);
           if (!scannedCode) input.select();
@@ -3600,7 +4021,7 @@
       if (deletedMatch) {
         const snapshot = captureAuditState();
         duplicateBlocks += 1;
-        const saveOk = saveEntries();
+        const saveOk = await saveEntries();
         if (!saveOk) {
           restoreAuditState(snapshot);
           if (!scannedCode) input.select();
@@ -3641,15 +4062,15 @@
         photoTakenAt: ""
       });
 
-      if (!keepManualDraft) input.value = "";
-      if (useNotes) notesInput.value = "";
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       if (!saveOk) {
         restoreAuditState(snapshot);
         render();
         input.focus();
         return false;
       }
+      if (!keepManualDraft && input.value === snapshot.inputValue) input.value = "";
+      if (useNotes && notesInput.value === snapshot.notesValue) notesInput.value = "";
       saveEntryFormState(activeCloudPresetKey);
 
       if (sizeMismatch) {
@@ -3719,7 +4140,25 @@
       pendingDeleteSequence = null;
       deleteConfirmPanel.classList.remove("open");
       setStatus(item ? "Delete cancelled for " + item.code + "." : "Delete cancelled.", "info");
-      input.focus();
+      focusActiveEntryAction(item?.sequence, "delete");
+    }
+
+    function focusActiveEntryAction(sequence, action) {
+      const destination = activeEntriesDetails.open && Array.from(list.querySelectorAll("[data-entry-action]")).find(button => (
+        button.dataset.entryAction === action && button.dataset.entrySequence === String(sequence) && !button.disabled
+      ));
+      (destination || activeEntriesDetails.querySelector("summary"))?.focus();
+    }
+
+    function resetEntryActionPanels() {
+      editingSequence = null;
+      pendingDeleteSequence = null;
+      pendingPhotoTarget = null;
+      editPanel.classList.remove("open");
+      editCode.value = "";
+      editPhotoBtn.textContent = "Take/Replace Photo";
+      deleteConfirmPanel.classList.remove("open");
+      deleteConfirmDetails.textContent = "";
     }
 
     function confirmPendingDelete() {
@@ -3733,10 +4172,10 @@
       const sequence = pendingDeleteSequence;
       pendingDeleteSequence = null;
       deleteConfirmPanel.classList.remove("open");
-      deleteEntry(sequence);
+      return deleteEntry(sequence);
     }
 
-    function deleteEntry(sequence) {
+    async function deleteEntry(sequence) {
       if (requireUnlocked("delete an entry")) return;
 
       const index = entries.findIndex(item => item.sequence === sequence);
@@ -3748,7 +4187,7 @@
       const snapshot = captureAuditState();
       const removed = entries.splice(index, 1)[0];
       logDeletedEntry(removed, "Deleted Individually");
-      if (!saveEntries()) {
+      if (!await saveEntries()) {
         restoreAuditState(snapshot);
         render();
         input.focus();
@@ -3759,7 +4198,7 @@
       input.focus();
     }
 
-    function restoreDeletedEntry(sequence) {
+    async function restoreDeletedEntry(sequence) {
       if (requireUnlocked("restore a deleted entry")) return;
 
       const index = deletedEntries.findIndex(item => Number(item.sequence) === Number(sequence));
@@ -3800,7 +4239,7 @@
         ...deletedEntries.map(entry => Number(entry.sequence) || 0)
       );
       nextSequence = Math.max(nextSequence, highestExistingSequence + 1);
-      if (!saveEntries()) {
+      if (!await saveEntries()) {
         restoreAuditState(snapshot);
         render();
         input.focus();
@@ -3836,14 +4275,15 @@
     }
 
     function cancelEdit() {
+      const sequence = editingSequence;
       editingSequence = null;
       editPanel.classList.remove("open");
       editCode.value = "";
       editPhotoBtn.textContent = "Take/Replace Photo";
-      input.focus();
+      focusActiveEntryAction(sequence, "edit");
     }
 
-    function saveEdit() {
+    async function saveEdit() {
       if (requireUnlocked("save an edit")) return;
 
       if (editingSequence === null) {
@@ -3888,17 +4328,18 @@
       item.notes = normalizeUpperText(editNotes.value.trim());
       item.editedAt = new Date().toISOString();
 
-      if (!saveEntries()) {
+      if (!await saveEntries()) {
         restoreAuditState(snapshot);
         render();
         return;
       }
       setStatus("Saved edit for #" + item.sequence + " " + item.code + ".", "success");
-      cancelEdit();
       render();
+      cancelEdit();
     }
 
-    function unlockEditing() {
+    async function unlockEditing() {
+      if (!ensureCurrentAudit()) return;
       if (!editLocked) {
         setStatus("Editing is already unlocked.", "info");
         input.focus();
@@ -3913,7 +4354,7 @@
 
       const snapshot = captureAuditState();
       editLocked = false;
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       if (!saveOk) restoreAuditState(snapshot);
       setStatus(
         saveOk
@@ -3925,7 +4366,8 @@
       input.focus();
     }
 
-    function clearFinishedList() {
+    async function clearFinishedList() {
+      if (!ensureCurrentAudit()) return;
       if (!entries.length && !deletedEntries.length) {
         setStatus("The list is already empty.", "warning");
         finishConfirm.value = "";
@@ -3935,6 +4377,7 @@
 
       if (!hasFreshFinalExport() || !editLocked) {
         setStatus("Use Final Export + Lock first. The clear button is locked until the current list has been exported and editing is locked.", "error");
+        containerEntryDetails.open = true;
         finalExportBtn.focus();
         return;
       }
@@ -3945,9 +4388,9 @@
         return;
       }
 
-      const ok = confirm("This will permanently clear all active and deleted entries from this device. Make sure you saved the final XLSX first.");
+      const ok = confirm("Clear the active and deleted entries from this audit? The app will save a recovery copy first. Your uploaded list will stay in this audit.");
       if (!ok) return;
-      if (!saveRecoverySnapshot("BEFORE FINISHED LIST CLEAR")) return;
+      if (!await saveRecoverySnapshot("BEFORE FINISHED LIST CLEAR")) return;
 
       const snapshot = captureAuditState();
       entries = [];
@@ -3957,8 +4400,9 @@
       finishConfirm.value = "";
       finalExportSignature = "";
       editLocked = false;
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       if (!saveOk) restoreAuditState(snapshot);
+      else resetEntryActionPanels();
       render();
       setStatus(
         saveOk
@@ -4701,6 +5145,7 @@
     }
 
     async function exportXlsx(finalLock) {
+      if (!ensureCurrentAudit()) return;
       if (!entries.length && !deletedEntries.length) {
         setStatus("No entries to export yet.", "warning");
         input.focus();
@@ -4800,7 +5245,7 @@
       }
       if (!ensureCurrentAudit()) return;
 
-      const saveOk = finalLock ? markFinalExportedAndLocked() : saveEntries();
+      const saveOk = await (finalLock ? markFinalExportedAndLocked() : saveEntries());
       render();
       const photoSummary = embeddedPhotoCount
         ? " with " + embeddedPhotoCount + " embedded " + (embeddedPhotoCount === 1 ? "picture" : "pictures")
@@ -4840,141 +5285,177 @@
       return auditStorageKey(LOCAL_RECOVERY_KEY_PREFIX, presetKey);
     }
 
-    function recoveryCopyWithPhotoMode(backup, photoMode) {
-      const copyEntries = items => items.map(item => {
-        const copy = { ...item };
-        if (photoMode === "thumbnail") {
-          const thumbnail = copy.photoThumbDataUrl || "";
-          copy.photoDataUrl = thumbnail;
-          copy.photoThumbDataUrl = thumbnail;
-        } else if (photoMode === "none") {
-          copy.photoDataUrl = "";
-          copy.photoThumbDataUrl = "";
-          copy.photoTakenAt = "";
-        }
-        return copy;
-      });
-      return {
-        ...backup,
-        entries: copyEntries(backup.entries || []),
-        deletedEntries: copyEntries(backup.deletedEntries || []),
-        photoRecoveryMode: photoMode
-      };
-    }
+    let localRecoveryWorking = false;
+    let renderedRecoveryPreset = "";
+    let renderedRecoveryIds = [];
 
-    function writeRecoveryBackup(backup, presetKey = selectedCloudPresetKey()) {
-      const key = recoveryStorageKey(presetKey);
-      const candidates = [
-        recoveryCopyWithPhotoMode(backup, "full"),
-        recoveryCopyWithPhotoMode(backup, "thumbnail"),
-        recoveryCopyWithPhotoMode(backup, "none")
-      ];
-      for (const candidate of candidates) {
-        const serialized = JSON.stringify(candidate);
-        if (projectedLocalStorageChars([[key, serialized]]) > LOCAL_STORAGE_RECOVERY_LIMIT_CHARS) continue;
-        if (safeSetItem(key, serialized)) return candidate.photoRecoveryMode;
-      }
-      setStatus("The last change was canceled because a recovery copy could not be saved on this device. Save to cloud, then try again.", "error");
-      return "";
-    }
-
-    function saveRecoverySnapshot(reason, presetKey = selectedCloudPresetKey()) {
-      if (!ensureCurrentAudit(presetKey)) return false;
+    async function saveRecoverySnapshot(reason, presetKey = selectedCloudPresetKey()) {
+      if (presetKey !== selectedCloudPresetKey() || !ensureCurrentAudit(presetKey)) return false;
       const backup = {
         ...buildFullAuditBackup(),
+        entries: entries.map(item => ({ ...item })),
+        deletedEntries: deletedEntries.map(item => ({ ...item })),
         recoveryCreatedAt: new Date().toISOString(),
         recoveryReason: normalizeUpperText(reason || "BEFORE CHANGE"),
-        recoveryPresetKey: presetKey
+        recoveryPresetKey: presetKey,
+        photoRecoveryMode: "full"
       };
-      return writeRecoveryBackup(backup, presetKey);
-    }
-
-    function loadRecoverySnapshot(presetKey = selectedCloudPresetKey()) {
-      try {
-        const raw = localStorage.getItem(recoveryStorageKey(presetKey));
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === "object" ? parsed : null;
-      } catch {
-        return null;
-      }
+      return appendAuditRecoveryCopy(presetKey, backup);
     }
 
     function renderRecoveryStatus() {
-      const recovery = loadRecoverySnapshot();
-      restoreLastChangeBtn.disabled = !recovery || editLocked;
+      if (!auditStorageReady) {
+        localRecoverySelect.disabled = true;
+        saveRecoveryCopyBtn.disabled = true;
+        restoreLastChangeBtn.disabled = true;
+        localRecoveryStatus.textContent = "DEVICE RECOVERY STORAGE IS UNAVAILABLE.";
+        localRecoveryStatus.className = "status warning";
+        return;
+      }
+      const presetKey = selectedCloudPresetKey();
+      const copies = inventoryStorage.getRecoveryCopies(presetKey);
+      const needsRefresh = staleAuditPresets.has(presetKey);
+      const samePreset = renderedRecoveryPreset === presetKey;
+      const selectedId = samePreset ? localRecoverySelect.value : "";
+      const recovery = copies.find(copy => String(copy.id) === selectedId) || copies[0];
+      const ids = copies.map(copy => String(copy.id));
+
+      if (!samePreset || ids.length !== renderedRecoveryIds.length || ids.some((id, index) => id !== renderedRecoveryIds[index])) {
+        const options = copies.map(copy => {
+          const option = document.createElement("option");
+          option.value = String(copy.id);
+          option.textContent = [formatLocalTime(copy.recoveryCreatedAt), copy.recoveryReason].filter(Boolean).join(" · ") || "Saved recovery copy";
+          return option;
+        });
+        if (!options.length) {
+          const option = document.createElement("option");
+          option.value = "";
+          option.textContent = "No recovery copies saved";
+          options.push(option);
+        }
+        localRecoverySelect.replaceChildren(...options);
+        renderedRecoveryPreset = presetKey;
+        renderedRecoveryIds = ids;
+      }
+
+      localRecoverySelect.value = recovery ? String(recovery.id) : "";
+      localRecoverySelect.disabled = !recovery || localRecoveryWorking || needsRefresh;
+      saveRecoveryCopyBtn.disabled = localRecoveryWorking || needsRefresh;
+      restoreLastChangeBtn.disabled = !recovery || localRecoveryWorking || editLocked || needsRefresh;
+      if (needsRefresh) {
+        localRecoveryStatus.textContent = "THIS AUDIT CHANGED IN ANOTHER TAB. REFRESH BEFORE USING RECOVERY COPIES.";
+        localRecoveryStatus.className = "status warning";
+        return;
+      }
       if (!recovery) {
-        localRecoveryStatus.textContent = "NO RECOVERABLE CHANGE SAVED.";
+        localRecoveryStatus.textContent = "NO RECOVERY COPIES SAVED.";
         localRecoveryStatus.className = "status info";
         return;
       }
       const photoNote = recovery.photoRecoveryMode === "full"
-        ? "FULL PHOTOS"
+        ? "FULL PHOTO QUALITY"
+        : recovery.photoRecoveryMode === "mixed"
+        ? "FULL PHOTOS AND THUMBNAILS"
         : recovery.photoRecoveryMode === "thumbnail"
-        ? "THUMBNAIL PHOTOS"
-        : "NO PHOTOS";
-      localRecoveryStatus.textContent = "RECOVERY: " + formatLocalTime(recovery.recoveryCreatedAt) + " - " + photoNote;
+        ? "THUMBNAIL PHOTOS ONLY"
+        : recovery.photoRecoveryMode === "none"
+        ? "NO PHOTOS INCLUDED"
+        : "PHOTO QUALITY NOT RECORDED";
+      const count = copies.length + (copies.length === 1 ? " COPY SAVED" : " COPIES SAVED");
+      localRecoveryStatus.textContent = count + " · " + photoNote;
       localRecoveryStatus.className = "status success";
     }
 
-    function restoreLastChange() {
-      if (requireUnlocked("restore the last change")) return;
-      const recovery = loadRecoverySnapshot();
-      if (!recovery) {
-        setStatus("No recoverable change is saved for this selected audit.", "info");
-        return;
-      }
-      const settings = cloudSettings();
-      const ok = confirm(
-        "RESTORE LAST CHANGE FOR " + settings.label.toUpperCase() + "?\n\n" +
-        "SAVED: " + formatLocalTime(recovery.recoveryCreatedAt) + "\n" +
-        "ACTIVE ENTRIES: " + (recovery.entries || []).length + "\n" +
-        "DELETED ENTRIES: " + (recovery.deletedEntries || []).length + "\n\n" +
-        "YOUR CURRENT AUDIT WILL BECOME THE NEXT RESTORE COPY."
-      );
-      if (!ok) return;
-
-      const currentBackup = {
-        ...buildFullAuditBackup(),
-        recoveryCreatedAt: new Date().toISOString(),
-        recoveryReason: "BEFORE RESTORE LAST CHANGE",
-        recoveryPresetKey: selectedCloudPresetKey()
-      };
-      const data = dataFromJsonBackup(recovery);
-      if (!applyImportedData(data, { skipRecovery: true })) return;
-      writeRecoveryBackup(currentBackup);
-      setStatus("Last change restored. Your previous current audit is available through Restore Last Change.", "success");
-      render();
-    }
-
-    function estimatedAppStorageChars() {
-      let total = 0;
+    async function saveRecoveryCopyNow() {
+      if (localRecoveryWorking) return;
+      localRecoveryWorking = true;
+      const presetKey = selectedCloudPresetKey();
+      let saved = false;
+      renderRecoveryStatus();
       try {
-        for (let index = 0; index < localStorage.length; index += 1) {
-          const key = localStorage.key(index);
-          if (!key || !key.startsWith("warehouse_inventory_")) continue;
-          total += key.length + String(localStorage.getItem(key) || "").length;
+        saved = await saveRecoverySnapshot("MANUAL RECOVERY COPY", presetKey);
+      } finally {
+        localRecoveryWorking = false;
+        renderRecoveryStatus();
+        if (selectedCloudPresetKey() === presetKey) {
+          if (saved) setStatus("Recovery copy saved on this device.", "success");
+          else {
+            localRecoveryStatus.textContent = "COULD NOT SAVE A RECOVERY COPY. YOUR AUDIT IS UNCHANGED.";
+            localRecoveryStatus.className = "status error";
+          }
         }
-      } catch {
-        return -1;
       }
-      return total;
     }
 
-    function renderStorageHealth() {
+    async function restoreLastChange() {
+      if (localRecoveryWorking || requireUnlocked("restore a recovery copy")) return;
+      const presetKey = selectedCloudPresetKey();
+      const selectedId = localRecoverySelect.value;
+      const selectedCopy = inventoryStorage.getRecoveryCopies(presetKey).find(copy => String(copy.id) === selectedId);
+      if (!selectedCopy || !ensureCurrentAudit(presetKey)) return;
+      const startedAt = lastSavedAt;
+      const isSameAudit = () => {
+        if (presetKey === selectedCloudPresetKey() && startedAt === lastSavedAt) return ensureCurrentAudit(presetKey);
+        setStatus("The audit changed while opening the recovery copy. Choose the copy again.", "warning");
+        return false;
+      };
+
+      localRecoveryWorking = true;
+      renderRecoveryStatus();
+      let restoreFeedback;
+      try {
+        const recovery = await inventoryStorage.readRecoveryCopy(presetKey, selectedCopy.id);
+        if (!isSameAudit()) return;
+        if (!recovery) {
+          restoreFeedback = ["This recovery copy is no longer available. Reload the app and choose another copy.", "warning"];
+          return;
+        }
+        const data = dataFromJsonBackup(recovery);
+        const ok = confirm(
+          "RESTORE SELECTED COPY FOR " + cloudSettings().label.toUpperCase() + "?\n\n" +
+          "SAVED: " + formatLocalTime(recovery.recoveryCreatedAt) + "\n" +
+          "ACTIVE ENTRIES: " + (recovery.entries || []).length + "\n" +
+          "DELETED ENTRIES: " + (recovery.deletedEntries || []).length + "\n\n" +
+          "YOUR CURRENT AUDIT WILL BE SAVED AS A NEW RECOVERY COPY FIRST."
+        );
+        if (!ok) return;
+        if (!await saveRecoverySnapshot("BEFORE RESTORING A RECOVERY COPY", presetKey)) {
+          restoreFeedback = ["Could not save a copy of the current audit. Your audit is unchanged.", "error"];
+          return;
+        }
+        if (!isSameAudit() || requireUnlocked("restore a recovery copy")) return;
+        if (!await applyImportedData(data, { skipRecoverySnapshot: true })) {
+          restoreFeedback = ["Could not restore this recovery copy. Your audit is unchanged.", "error"];
+          return;
+        }
+        restoreFeedback = ["Recovery copy restored. Your previous audit is available in the dated copies.", "success"];
+      } catch {
+        restoreFeedback = ["This recovery copy could not be restored. Your saved audit is still available.", "error"];
+      } finally {
+        localRecoveryWorking = false;
+        renderRecoveryStatus();
+        if (restoreFeedback && selectedCloudPresetKey() === presetKey) {
+          const [message, type] = restoreFeedback;
+          localRecoveryStatus.textContent = normalizeUpperText(message);
+          localRecoveryStatus.className = "status " + type;
+          setStatus(message, type);
+        }
+      }
+    }
+
+    async function renderStorageHealth() {
       storageHealthTimer = null;
-      const chars = estimatedAppStorageChars();
-      if (chars < 0) {
-        storageHealth.textContent = "DEVICE STORAGE COULD NOT BE CHECKED.";
+      if (!auditStorageReady) {
+        storageHealth.textContent = "INVENTORY STORAGE COULD NOT BE OPENED.";
         storageHealth.className = "status warning";
         return;
       }
-      const estimatedMb = (chars * 2 / 1024 / 1024).toFixed(1);
-      const ratio = chars / LOCAL_STORAGE_RECOVERY_LIMIT_CHARS;
-      const label = ratio >= 0.85 ? "NEAR LIMIT" : ratio >= 0.60 ? "WATCH" : "HEALTHY";
-      const type = ratio >= 0.85 ? "error" : ratio >= 0.60 ? "warning" : "success";
-      storageHealth.textContent = "DEVICE STORAGE: " + estimatedMb + " MB ESTIMATED - " + auditPhotoCount() + " PHOTOS - " + label;
-      storageHealth.className = "status " + type;
+      let estimate;
+      try { estimate = await navigator.storage?.estimate(); } catch {}
+      const nearLimit = estimate?.quota > 0 && estimate.usage / estimate.quota >= 0.85;
+      const usage = Number.isFinite(estimate?.usage) ? formatFileSize(estimate.usage) + " USED BY THIS SITE. " : "";
+      storageHealth.textContent = usage + auditPhotoCount() + " PHOTOS IN THIS AUDIT." + (nearLimit ? " STORAGE IS NEAR ITS LIMIT." : "");
+      storageHealth.className = "status " + (nearLimit ? "warning" : "info");
     }
 
     function scheduleStorageHealthUpdate() {
@@ -5454,7 +5935,7 @@
         }
         const items = extractOccupiedItemsFromSheets(sheets);
         if (!items.length) throw new Error("No 6-character unit numbers were found in that file.");
-        if (!saveRecoverySnapshot("BEFORE UPLOADED DOCUMENT REPLACEMENT")) {
+        if (!await saveRecoverySnapshot("BEFORE UPLOADED DOCUMENT REPLACEMENT")) {
           throw new Error("A recovery copy could not be saved, so the current uploaded document was kept.");
         }
         const previousMaster = occupiedMaster;
@@ -5465,7 +5946,7 @@
           items,
           rawRows
         };
-        if (!saveOccupiedMaster()) {
+        if (!await saveOccupiedMaster()) {
           occupiedMaster = previousMaster;
           throw new Error("The document was read, but this device could not safely save it.");
         }
@@ -5481,7 +5962,7 @@
       }
     }
 
-    function clearOccupiedList() {
+    async function clearOccupiedList() {
       if (requireUnlocked("remove the uploaded document")) return;
       if (!occupiedMaster.codes.length) {
         setStatus("No uploaded document is loaded.", "info");
@@ -5492,10 +5973,10 @@
       const ok = confirm("This will remove the uploaded document for " + settings.label + " from this device. Your scanned entries will stay saved. Continue?");
       if (!ok) return;
       occupiedImportRequest += 1;
-      if (!saveRecoverySnapshot("BEFORE UPLOADED DOCUMENT REMOVAL")) return;
+      if (!await saveRecoverySnapshot("BEFORE UPLOADED DOCUMENT REMOVAL")) return;
       const previousMaster = occupiedMaster;
       occupiedMaster = emptyOccupiedMaster();
-      if (!saveOccupiedMaster()) {
+      if (!await saveOccupiedMaster()) {
         occupiedMaster = previousMaster;
         render();
         input.focus();
@@ -5597,48 +6078,27 @@
     }
 
     function switchCloudPreset() {
-      if (cloudActionInProgress) {
-        cloudPresetSelect.value = activeCloudPresetKey;
-        return;
-      }
-      if (!saveEntries(activeCloudPresetKey, { updateLastSaved: false })) {
-        cloudPresetSelect.value = activeCloudPresetKey;
-        render();
-        input.focus();
-        return;
-      }
-      saveEntryFormState(activeCloudPresetKey);
       const nextPresetKey = selectedCloudPresetKey();
+      cloudPresetSelect.value = activeCloudPresetKey;
+      if (nextPresetKey === activeCloudPresetKey || cloudActionInProgress || !ensureCurrentAudit(nextPresetKey)) return;
+      if (!staleAuditPresets.has(activeCloudPresetKey) && !saveEntryFormState(activeCloudPresetKey)) return;
+      cloudPresetSelect.value = nextPresetKey;
       const settings = cloudSettings();
       if (!saveCloudSettings()) {
         cloudPresetSelect.value = activeCloudPresetKey;
+        updateCloudActionLabels();
         render();
         input.focus();
         return;
       }
       activeCloudPresetKey = nextPresetKey;
       resetOcrCrop();
-      pendingPhotoTarget = null;
-      entries = loadEntries(activeCloudPresetKey);
-      deletedEntries = loadDeletedEntries(activeCloudPresetKey);
-      occupiedMaster = loadOccupiedMaster();
-      duplicateBlocks = loadDuplicateBlocks(activeCloudPresetKey);
-      nextSequence = loadNextSequence(activeCloudPresetKey, entries, deletedEntries);
-      lastSavedAt = loadLastSavedAt(activeCloudPresetKey);
-      lastCloudSavedAt = loadLastCloudSavedAt(activeCloudPresetKey);
-      lastCloudSaveSignature = loadCloudSaveSignature(activeCloudPresetKey);
-      lastCloudRemoteUpdatedAt = loadLastCloudRemoteUpdatedAt(activeCloudPresetKey);
+      resetEntryActionPanels();
+      loadAuditForPreset(activeCloudPresetKey);
       cloudHistoryCurrentUpdatedAt = "";
       cloudHistorySelect.innerHTML = '<option value="">Refresh history to see saved versions</option>';
       loadCloudHistoryBtn.disabled = true;
       setCloudHistoryStatus("Refresh to view history for " + settings.label + ".", "info");
-      finalExportSignature = loadFinalExportSignature(activeCloudPresetKey);
-      editLocked = loadEditLocked(activeCloudPresetKey);
-      editingSequence = null;
-      pendingDeleteSequence = null;
-      sessionNameInput.value = loadSessionName(activeCloudPresetKey);
-      employeeInitialsInput.value = loadEmployeeInitials(activeCloudPresetKey);
-      applyEntryFormState(activeCloudPresetKey);
       occupiedFileInput.value = "";
       render();
       setStatus(settings.label + " selected. Audit data switched.", "info");
@@ -5678,7 +6138,8 @@
     }
 
     async function cloudFunctionRequest(settings, pin, body) {
-      const readOnlyAction = ["load", "history", "load_revision"].includes(String(body.action || "").toLowerCase());
+      const action = String(body.action || "").toLowerCase();
+      const readOnlyAction = ["load", "history", "load_revision"].includes(action);
       const maximumAttempts = readOnlyAction ? 3 : 1;
 
       for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
@@ -5733,6 +6194,10 @@
           throw requestError;
         }
 
+        const arrayField = action === "load" ? "rows" : action === "history" ? "revisions" : "";
+        if (!data || typeof data !== "object" || Array.isArray(data) || (arrayField && !Array.isArray(data[arrayField]))) {
+          throw new Error("The cloud returned an invalid response. Try again before replacing this audit");
+        }
         return data;
       }
 
@@ -5801,18 +6266,20 @@
           return false;
         }
 
-        if (!saveRecoverySnapshot("BEFORE CLOUD DOCUMENT LOAD")) return false;
+        if (!await saveRecoverySnapshot("BEFORE CLOUD DOCUMENT LOAD")) return false;
+        const previousMaster = occupiedMaster;
         occupiedMaster = loadTransferOccupiedMaster(row.payload.occupiedMaster);
-        const saveOk = saveOccupiedMaster();
+        const saveOk = await saveOccupiedMaster();
+        if (!saveOk) occupiedMaster = previousMaster;
         occupiedFileInput.value = "";
         render();
         setCloudStatus(
           saveOk
             ? "Uploaded document loaded from cloud: " + occupiedMaster.codes.length + " expected containers."
-            : "Uploaded document loaded for this app session, but could not be saved on this device.",
+            : "The downloaded document could not be saved. This device kept its previous document.",
           saveOk ? "success" : "warning"
         );
-        setStatus("Uploaded document loaded from cloud: " + occupiedMaster.codes.length + " expected containers.", saveOk ? "success" : "warning");
+        if (saveOk) setStatus("Uploaded document loaded from cloud: " + occupiedMaster.codes.length + " expected containers.", "success");
         return saveOk;
       } catch (error) {
         setCloudStatus("Cloud load failed: " + error.message + ". Check Supabase setup/table rules.", "error");
@@ -5853,10 +6320,11 @@
         updated_at: new Date().toISOString(),
         updated_by: employeeInitialsInput.value.trim().toUpperCase()
       };
-      const payloadKb = jsonSizeKb(record);
-      if (payloadKb > 4500) {
-        setCloudStatus("Cloud save stopped before upload because this audit is " + payloadKb + " KB. Remove some photos, then save again. No cloud data was changed.", "error");
-        setStatus("Cloud save stopped safely because the audit is too large. Remove some photos before retrying.", "error");
+      const payloadBytes = new TextEncoder().encode(JSON.stringify(backup)).byteLength;
+      if (payloadBytes > CLOUD_MAX_PAYLOAD_BYTES) {
+        const message = "This audit is " + formatFileSize(payloadBytes) + " and exceeds the cloud upload limit. The records and photos are still saved on this device.";
+        setCloudStatus(message, "error");
+        setStatus(message, "error");
         input.focus();
         return false;
       }
@@ -5872,7 +6340,7 @@
         return { updatedAt: result.row.updated_at, signature, occupiedCount, entryCount };
       } catch (error) {
         if (error && error.status === 409) throw error;
-        setCloudStatus("Full audit cloud save failed: " + error.message + ". Check Supabase setup/table rules.", "error");
+        setCloudStatus("Full audit cloud save failed: " + error.message + ".", "error");
         return false;
       }
     }
@@ -5910,7 +6378,7 @@
         }
 
         const data = dataFromJsonBackup(row.payload);
-        const saveOk = applyImportedData(data);
+        const saveOk = await applyImportedData(data);
         setCloudStatus(
           saveOk
             ? "Full audit loaded from cloud. Active entries: " + entries.length + "."
@@ -5929,7 +6397,7 @@
     }
 
     async function saveAllToCloud() {
-      if (cloudActionInProgress) return;
+      if (cloudActionInProgress || !ensureCurrentAudit()) return;
       const hasMonthlyList = occupiedMaster.codes.length > 0;
       const hasAuditEntries = entries.length > 0 || deletedEntries.length > 0;
       const hasFullAuditData = hasMonthlyList || hasAuditEntries;
@@ -5997,7 +6465,7 @@
     }
 
     async function loadAllFromCloud() {
-      if (cloudActionInProgress) return;
+      if (cloudActionInProgress || !ensureCurrentAudit()) return;
       const pin = requestCloudPin("load from cloud");
       if (!pin) return;
       const settings = requireCloudSettings();
@@ -6025,7 +6493,7 @@
           }
           const data = dataFromJsonBackup(fullRow.payload);
           if (!data.occupiedMaster) data.occupiedMaster = emptyOccupiedMaster();
-          if (!applyImportedData(data)) {
+          if (!await applyImportedData(data)) {
             setCloudStatus("Cloud audit was downloaded, but this device could not safely save it. The current device audit was kept.", "error");
             return;
           }
@@ -6054,10 +6522,10 @@
           setCloudStatus("Cloud load canceled. This device was not changed.", "info");
           return;
         }
-        if (!saveRecoverySnapshot("BEFORE LEGACY CLOUD DOCUMENT LOAD")) return;
+        if (!await saveRecoverySnapshot("BEFORE LEGACY CLOUD DOCUMENT LOAD")) return;
         const previousMaster = occupiedMaster;
         occupiedMaster = loadTransferOccupiedMaster(monthlyRow.payload.occupiedMaster);
-        if (!saveOccupiedMaster()) {
+        if (!await saveOccupiedMaster()) {
           occupiedMaster = previousMaster;
           setCloudStatus("Legacy uploaded document was downloaded, but this device could not safely save it.", "error");
           return;
@@ -6125,7 +6593,7 @@
     }
 
     async function restoreCloudHistoryVersion() {
-      if (cloudActionInProgress) return;
+      if (cloudActionInProgress || !ensureCurrentAudit()) return;
       const revisionKey = cloudHistorySelect.value;
       if (!revisionKey) return;
       const pin = requestCloudPin("restore a prior cloud version");
@@ -6154,12 +6622,17 @@
           return;
         }
         const data = dataFromJsonBackup(row.payload);
-        if (!applyImportedData(data)) throw new Error("This device could not safely store the restored version");
+        if (!await applyImportedData(data)) throw new Error("This device could not safely store the restored version");
         const currentUpdatedAt = result.currentUpdatedAt || cloudHistoryCurrentUpdatedAt || "";
-        saveCloudRemoteUpdatedAt(currentUpdatedAt);
-        safeSetItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, selectedCloudPresetKey()), "");
+        const revisionSaved = saveCloudRemoteUpdatedAt(currentUpdatedAt);
+        const signatureCleared = safeSetItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, selectedCloudPresetKey()), "");
         lastCloudSaveSignature = "";
         render();
+        if (!revisionSaved || !signatureCleared) {
+          setCloudHistoryStatus("Prior version restored on this device. The cloud revision marker could not be saved. Check the cloud version before uploading.", "warning");
+          setStatus("Prior version restored on this device. The cloud revision marker could not be saved.", "warning");
+          return;
+        }
         setCloudHistoryStatus("Prior cloud version restored to this device. Press Save To Cloud when verified.", "success");
         setStatus("Prior cloud version restored. The current cloud copy is unchanged until you save.", "success");
       } catch (error) {
@@ -6249,24 +6722,25 @@
       };
     }
 
-    function applyPhoneTransfer(data, options = {}) {
-      if (!options.skipRecovery && !saveRecoverySnapshot("BEFORE PHONE TRANSFER")) return false;
+    async function applyPhoneTransfer(data) {
+      if (!await saveRecoverySnapshot("BEFORE PHONE TRANSFER")) return false;
       const snapshot = captureAuditState();
       occupiedMaster = loadTransferOccupiedMaster(data.occupiedMaster || {});
       sessionNameInput.value = normalizeUpperText(data.sessionName || sessionNameInput.value || defaultSessionName());
       employeeInitialsInput.value = normalizeInitials(data.employeeInitials || employeeInitialsInput.value || "");
-      const saveOk = saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: true });
+      const saveOk = await saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: true });
       if (!saveOk) restoreAuditState(snapshot);
       render();
       return saveOk;
     }
 
-    function applyImportedData(data, options = {}) {
+    async function applyImportedData(data, options = {}) {
+      if (!ensureCurrentAudit()) return false;
       if (invalidImportedEntries(data).length || duplicateCodes(allImportedEntries(data)).length || duplicateEntrySequences(data).length) {
         setStatus("The backup has invalid or duplicate entries. The current audit was kept.", "error");
         return false;
       }
-      if (!options.skipRecovery && !saveRecoverySnapshot("BEFORE AUDIT REPLACEMENT")) return false;
+      if (!options.skipRecoverySnapshot && !await saveRecoverySnapshot("BEFORE AUDIT REPLACEMENT")) return false;
       const snapshot = captureAuditState();
       entries = data.entries || [];
       deletedEntries = data.deletedEntries || [];
@@ -6289,8 +6763,9 @@
         occupiedMaster = cleanOccupiedMaster(data.occupiedMaster);
       }
 
-      const saveOk = saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: Boolean(data.occupiedMaster) });
+      const saveOk = await saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: Boolean(data.occupiedMaster) });
       if (!saveOk) restoreAuditState(snapshot);
+      else resetEntryActionPanels();
       render();
       return saveOk;
     }
@@ -6419,6 +6894,9 @@
     }
 
     function renderImportPreview() {
+      const hasFile = Boolean(backupFileInput.files?.length);
+      importBackupBtn.disabled = editLocked || !auditStorageReady || !hasFile;
+      clearFileBtn.disabled = !hasFile && !pendingImport;
       if (!pendingImport) {
         importPreviewPanel.hidden = true;
         selectedFileInfo.textContent = "No import file selected.";
@@ -6436,7 +6914,7 @@
       previewDeletedCount.textContent = pendingImport.deletedCount;
       previewHighestSequence.textContent = pendingImport.highestSequence;
       previewWarningCount.textContent = pendingImport.warnings.filter(item => item.type !== "success").length;
-      applyImportBtn.disabled = editLocked || !pendingImport.canApply;
+      applyImportBtn.disabled = editLocked || !auditStorageReady || !pendingImport.canApply;
 
       importWarningList.innerHTML = "";
       pendingImport.warnings.forEach(item => {
@@ -6483,14 +6961,14 @@
       backupFileInput.value = "";
       renderImportPreview();
       setStatus("Import preview cleared.", "info");
-      input.focus();
+      backupFileInput.focus();
     }
 
     function downloadCurrentBackupBeforeImport() {
       saveAllToCloud();
     }
 
-    function applyImportPreview() {
+    async function applyImportPreview() {
       if (requireUnlocked("apply an import")) return;
 
       if (!pendingImport) {
@@ -6511,7 +6989,7 @@
       }
 
       if (pendingImport.isPhoneTransfer) {
-        const saveOk = applyPhoneTransfer(pendingImport.data);
+        const saveOk = await applyPhoneTransfer(pendingImport.data);
         if (!saveOk) return;
         const loadedCount = occupiedMaster.codes.length;
         pendingImport = null;
@@ -6528,7 +7006,7 @@
       const ok = confirm(message);
       if (!ok) return;
 
-      const saveOk = applyImportedData(pendingImport.data);
+      const saveOk = await applyImportedData(pendingImport.data);
       if (!saveOk) return;
       pendingImport = null;
       backupFileInput.value = "";
@@ -6722,6 +7200,9 @@
         const edit = document.createElement("button");
         edit.type = "button";
         edit.textContent = "Edit";
+        edit.setAttribute("aria-label", "Edit " + item.code);
+        edit.dataset.entryAction = "edit";
+        edit.dataset.entrySequence = String(item.sequence);
         edit.disabled = editLocked;
         edit.addEventListener("click", () => startEdit(item.sequence));
 
@@ -6729,12 +7210,16 @@
         del.type = "button";
         del.className = "danger";
         del.textContent = "Delete";
+        del.setAttribute("aria-label", "Delete " + item.code);
+        del.dataset.entryAction = "delete";
+        del.dataset.entrySequence = String(item.sequence);
         del.disabled = editLocked;
         del.addEventListener("click", () => requestDeleteEntry(item.sequence));
 
         const photo = document.createElement("button");
         photo.type = "button";
         photo.textContent = item.photoDataUrl || item.photoThumbDataUrl ? "Replace Photo" : "Take Photo";
+        photo.setAttribute("aria-label", photo.textContent + " for " + item.code);
         photo.disabled = editLocked;
         photo.addEventListener("click", () => requestPhotoForEntry(item.sequence, "active"));
 
@@ -6817,12 +7302,14 @@
         restore.type = "button";
         restore.className = "success-solid";
         restore.textContent = "Restore";
+        restore.setAttribute("aria-label", "Restore " + item.code);
         restore.disabled = editLocked;
         restore.addEventListener("click", () => restoreDeletedEntry(item.sequence));
 
         const photo = document.createElement("button");
         photo.type = "button";
         photo.textContent = item.photoDataUrl || item.photoThumbDataUrl ? "Replace Photo" : "Take Photo";
+        photo.setAttribute("aria-label", photo.textContent + " for deleted " + item.code);
         photo.disabled = editLocked;
         photo.addEventListener("click", () => requestPhotoForEntry(item.sequence, "deleted"));
 
@@ -6852,27 +7339,31 @@
     }
 
     function renderLockState() {
-      lockBadge.textContent = editLocked ? "Editing Locked" : "Editing Unlocked";
-      lockBadge.className = "badge " + (editLocked ? "locked" : "unlocked");
+      const needsRefresh = staleAuditPresets.has(activeCloudPresetKey);
+      const cannotWrite = !auditStorageReady || needsRefresh;
+      const editingDisabled = editLocked || cannotWrite;
+      const storageMessage = !auditStorageReady ? "Storage Unavailable" : "Refresh to Continue";
+      lockBadge.textContent = cannotWrite ? storageMessage : (editLocked ? "Editing Locked" : "Editing Unlocked");
+      lockBadge.className = "badge " + (editingDisabled ? "locked" : "unlocked");
 
       const xlsxReady = Boolean(inventoryXlsxReader && typeof XLSX !== "undefined");
       xlsxBadge.textContent = xlsxReady ? "XLSX Ready" : "XLSX Not Loaded";
       xlsxBadge.className = "badge" + (xlsxReady ? " unlocked" : " locked");
 
-      addBtn.disabled = editLocked;
-      toggleContainerKeyboardBtn.disabled = editLocked;
+      addBtn.disabled = editingDisabled;
+      toggleContainerKeyboardBtn.disabled = editingDisabled;
       containerKeyboard.querySelectorAll("button").forEach(button => {
-        button.disabled = editLocked;
+        button.disabled = editingDisabled;
       });
       if (editLocked && (pendingOcrPicker || ocrPhotoRequest || ocrCropState)) resetOcrCrop();
       if (editLocked) pendingPhotoTarget = null;
       updateOcrControls();
-      importBackupBtn.disabled = editLocked;
-      applyImportBtn.disabled = editLocked || !pendingImport || !pendingImport.canApply;
-      saveEditBtn.disabled = editLocked;
+      applyImportBtn.disabled = editingDisabled || !pendingImport || !pendingImport.canApply;
+      saveEditBtn.disabled = editingDisabled;
 
-      unlockBtn.textContent = editLocked ? "Unlock Editing" : "Editing Unlocked";
-      finishClearBtn.disabled = !(hasFreshFinalExport() && editLocked);
+      unlockBtn.textContent = cannotWrite ? storageMessage : (editLocked ? "Unlock Editing" : "Editing Unlocked");
+      unlockBtn.disabled = cannotWrite || !editLocked;
+      finishClearBtn.disabled = cannotWrite || !(hasFreshFinalExport() && editLocked);
     }
 
     function renderReport() {
@@ -6914,11 +7405,17 @@
       renderImportPreview();
     }
 
+    function setImportPanelOpen(open) {
+      importPanel.hidden = !open;
+      toggleImportPanelBtn.setAttribute("aria-expanded", String(open));
+      toggleImportPanelBtn.textContent = open ? "Close Backup Import" : "Open Backup Import";
+    }
+
     function toggleEntryMode() {
       document.body.classList.toggle("entry-mode");
       if (document.body.classList.contains("entry-mode")) {
         containerEntryDetails.open = true;
-        importPanel.hidden = true;
+        setImportPanelOpen(false);
       }
       safeSetItem(ENTRY_MODE_KEY, document.body.classList.contains("entry-mode") ? "true" : "false");
       render();
@@ -7017,33 +7514,51 @@
     ocrZoomInBtn.addEventListener("click", () => zoomOcrCrop(1.22));
     ocrScanCropBtn.addEventListener("click", () => scanContainerNumberFromImageData(ocrCropDataUrl()));
     ocrReviewInput.addEventListener("input", updateOcrReviewButton);
-    ocrUseVerifiedBtn.addEventListener("click", () => {
+    ocrResumeDraftBtn.addEventListener("click", resumeOcrDraft);
+    ocrDiscardDraftBtn.addEventListener("click", () => {
+      if (!ocrSavingEntry && storedOcrDraft) {
+        void closeOcrDraft(storedOcrDraft, "Unfinished scan discarded.", "info");
+      }
+    });
+    ocrUseVerifiedBtn.addEventListener("click", async () => {
       if (requireUnlocked("use a camera-scanned container number")) return;
-      if (ocrScanRunning || ocrReviewPanel.hidden || ocrCropState?.presetKey !== activeCloudPresetKey) return;
+      if (ocrScanRunning || ocrSavingEntry || ocrPhotoRequest || ocrReviewPanel.hidden || ocrCropState?.presetKey !== activeCloudPresetKey) return;
       const code = normalizeCode(ocrReviewInput.value || "");
       if (!isOcrContainerCode(code)) {
         setOcrStatus("Enter a valid 6-character number that exactly matches the photo.", "warning");
         updateOcrReviewButton();
         return;
       }
-      if (!addEntry(code)) {
-        setOcrStatus(statusBox.textContent, "warning");
-        return;
+      const target = ocrCropState;
+      ocrSavingEntry = true;
+      updateOcrControls();
+      try {
+        if (!await addEntry(code)) {
+          if (ocrCropState === target) setOcrStatus(statusBox.textContent, "warning");
+          return;
+        }
+        if (ocrCropState === target) {
+          await closeOcrDraft(target, "Verified and saved " + code + "." + (input.value ? " Your manual draft is still in the entry form." : ""), "success");
+        } else {
+          await removeOcrDraft(target);
+        }
+      } catch {
+        if (ocrCropState === target) setOcrStatus("The verified number could not be saved. You can retry this scan.", "error");
+      } finally {
+        ocrSavingEntry = false;
+        updateOcrControls();
       }
-      resetOcrCrop();
-      setOcrStatus("Verified and saved " + code + "." + (input.value ? " Your manual draft is still in the entry form." : ""), "success");
     });
     ocrOrientationButtons.forEach(button => {
       button.addEventListener("click", () => setOcrCropOrientation(button.dataset.ocrOrientation || "horizontal"));
     });
     ocrCancelCropBtn.addEventListener("click", () => {
-      resetOcrCrop();
-      setOcrStatus("OCR photo cancelled. Take another photo or type manually.", "warning");
+      if (ocrSavingEntry) return;
+      void closeOcrDraft(ocrCropState, "OCR photo cancelled. Take another photo or type manually.", "warning");
       input.focus();
     });
-    let ocrCropDragPoint = null;
     ocrCropCanvas.addEventListener("pointerdown", event => {
-      if (!ocrCropState || ocrScanRunning) return;
+      if (!ocrCropState || ocrScanRunning || ocrSavingEntry || ocrPhotoRequest) return;
       ocrCropDragPoint = { x: event.clientX, y: event.clientY };
       ocrCropCanvas.setPointerCapture(event.pointerId);
     });
@@ -7054,14 +7569,27 @@
       ocrCropDragPoint = { x: event.clientX, y: event.clientY };
       dragOcrCrop(deltaX, deltaY);
     });
-    ocrCropCanvas.addEventListener("pointerup", () => {
+    function finishOcrCropDrag() {
+      if (!ocrCropDragPoint) return;
       ocrCropDragPoint = null;
+      void saveOcrDraftChanges();
+    }
+    ocrCropCanvas.addEventListener("pointerup", finishOcrCropDrag);
+    ocrCropCanvas.addEventListener("pointercancel", finishOcrCropDrag);
+    ocrCropCanvas.addEventListener("lostpointercapture", finishOcrCropDrag);
+    ocrCropCanvas.addEventListener("keydown", event => {
+      const offset = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[event.key];
+      if (!offset || !ocrCropState || editLocked || ocrScanRunning || ocrSavingEntry || ocrPhotoRequest) return;
+      event.preventDefault();
+      dragOcrCrop(...offset);
+      void saveOcrDraftChanges();
     });
-    ocrCropCanvas.addEventListener("pointercancel", () => {
-      ocrCropDragPoint = null;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") void saveOcrDraftChanges();
     });
     window.addEventListener("resize", renderOcrCropPreview);
     setOcrCropOrientation("horizontal");
+    void refreshStoredOcrDraft();
     function chooseLatestUnitPhoto(picker) {
       const latest = latestEntry();
       if (!latest) {
@@ -7094,6 +7622,7 @@
     saveCloudEntryModeBtn.addEventListener("click", saveAllToCloud);
     unlockBtn.addEventListener("click", unlockEditing);
     entryModeBtn.addEventListener("click", toggleEntryMode);
+    toggleImportPanelBtn.addEventListener("click", () => setImportPanelOpen(importPanel.hidden));
     importBackupBtn.addEventListener("click", importBackup);
     backupFileInput.addEventListener("change", importBackup);
     chooseOccupiedFileBtn.addEventListener("click", () => occupiedFileInput.click());
@@ -7102,6 +7631,8 @@
     loadCloudCombinedBtn.addEventListener("click", loadAllFromCloud);
     refreshCloudHistoryBtn.addEventListener("click", refreshCloudHistory);
     loadCloudHistoryBtn.addEventListener("click", restoreCloudHistoryVersion);
+    localRecoverySelect.addEventListener("change", renderRecoveryStatus);
+    saveRecoveryCopyBtn.addEventListener("click", saveRecoveryCopyNow);
     restoreLastChangeBtn.addEventListener("click", restoreLastChange);
     clearFileBtn.addEventListener("click", cancelImportPreview);
     applyImportBtn.addEventListener("click", applyImportPreview);
@@ -7175,10 +7706,9 @@
     }, { passive: true });
 
     function saveDraftBeforePageExit() {
-      if (loadLastSavedAt(activeCloudPresetKey) !== lastSavedAt) return;
+      if (!auditStorageReady || auditWritePending || staleAuditPresets.has(activeCloudPresetKey)) return;
       saveEntryFormState(activeCloudPresetKey);
-      saveSessionName(activeCloudPresetKey);
-      saveEmployeeInitials(activeCloudPresetKey);
+      saveAuditFormOverlay(activeCloudPresetKey);
     }
 
     function showUpdateReady(worker) {
@@ -7209,6 +7739,10 @@
         updateBanner.hidden = true;
         return;
       }
+      if (auditWritePending) {
+        alert("Wait for the current save before applying the app update.");
+        return;
+      }
       if (ocrPhotoRequest || ocrCropState || ocrScanRunning) {
         alert("Finish or cancel the current scan before applying the app update.");
         return;
@@ -7233,14 +7767,38 @@
     });
     window.addEventListener("pagehide", saveDraftBeforePageExit);
 
-    renderContainerKeyboard();
-    updateContainerKeyboardToggle();
-    if ("serviceWorker" in navigator && location.protocol === "https:") {
-      registerAppServiceWorker();
+    async function initializeInventory() {
+      const notice = document.getElementById("auditStorageNotice");
+      const presets = Object.keys(CLOUD_PRESETS);
+      let legacyAudits = [];
+      try { legacyAudits = presets.map(legacyAuditForMigration); } catch {
+        // Existing IndexedDB records can still be loaded when legacy storage is denied.
+      }
+      try {
+        await inventoryStorage.initialize(legacyAudits);
+        if (presets.some(presetKey => inventoryStorage.getAuditRevision(presetKey) === null)) {
+          throw new Error("Legacy inventory storage could not be checked before migration.");
+        }
+        auditStorageReady = true;
+        notice.hidden = true;
+      } catch {
+        notice.textContent = "Inventory storage could not be opened. Reopen the app before making changes.";
+      }
+      loadAuditForPreset(activeCloudPresetKey);
+      updateCloudActionLabels();
+      if (readSmallStorageItem(ENTRY_MODE_KEY) === "true") {
+        document.body.classList.add("entry-mode");
+        containerEntryDetails.open = true;
+      }
+      renderContainerKeyboard();
+      updateContainerKeyboardToggle();
+      document.getElementById("inventoryApp").removeAttribute("inert");
+      render();
+      if (auditStorageReady) input.focus();
     }
-    setTimeout(render, 500);
-    render();
-    input.focus();
+
+    initializeInventory();
+    if ("serviceWorker" in navigator && location.protocol === "https:") registerAppServiceWorker();
   </script>
 <!--
 Legacy service-worker markers. Older cached workers look for these exact tags
