@@ -1,10 +1,10 @@
-const CACHE_NAME = "packrat-inventory-v5-runtime-73";
+const CACHE_NAME = "inventory-pr-" + self.registration.scope + "v91";
 const APP_PATHS = [
   "./",
   "./index.html",
-  "./inventory-storage.js?v=72",
-  "./ocr-priority-patch.js?v=71",
-  "./ocr-hard-rules.js?v=68",
+  "./inventory-storage.js?v=75",
+  "./ocr-priority-patch.js?v=85",
+  "./ocr-hard-rules.js?v=75",
   "./xlsx-photo-embed.js?v=68",
   "./vendor/xlsx-import-0.20.3.min.js",
   "./vendor/xlsx.bundle.js",
@@ -22,57 +22,72 @@ const INDEX_URL = new URL("./index.html", self.location.href).href;
 const ROOT_URL = new URL("./", self.location.href).href;
 const PAGE_PATHS = new Set([new URL(INDEX_URL).pathname, new URL(ROOT_URL).pathname]);
 
+// Keep each page and its scripts together until the next complete release is activated.
+const OPTIONAL_FILES = [...APP_FILES].filter(url => /\/vendor\/(?:tesseract|eng\.)/.test(url));
+const CORE_FILES = [...APP_FILES].filter(url => !OPTIONAL_FILES.includes(url));
+
+async function cacheScanner(cache) {
+  // One unavailable scanner asset must not block offline manual entry or file recovery.
+  await Promise.allSettled(OPTIONAL_FILES.map(async url => {
+    if (!(await cache.match(url))) await cache.add(new Request(url, { cache: "reload" }));
+  }));
+}
+
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll([...APP_FILES].map(url => new Request(url, { cache: "reload" })));
+    await cache.addAll(CORE_FILES.map(url => new Request(url, { cache: "reload" })));
+    await cacheScanner(cache);
   })());
 });
 
 self.addEventListener("message", event => {
-  if (event.data && event.data.type === "APPLY_UPDATE") self.skipWaiting();
+  if (event.data?.type === "APPLY_UPDATE") {
+    event.waitUntil(self.skipWaiting());
+  } else if (event.data?.type === "CHECK_OFFLINE") {
+    event.waitUntil((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      if (event.data.retry) await cacheScanner(cache);
+      const cached = new Set((await cache.keys()).map(request => request.url));
+      event.source?.postMessage({
+        type: "OFFLINE_STATUS",
+        core: CORE_FILES.every(url => cached.has(url)),
+        scanner: OPTIONAL_FILES.every(url => cached.has(url))
+      });
+    })());
+  }
 });
 
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
-    const names = await caches.keys();
-    await Promise.all(names
-      .filter(name => name.startsWith("packrat-inventory-") && name !== CACHE_NAME)
-      .map(name => caches.delete(name)));
+    for (const name of await caches.keys()) {
+      if (name === CACHE_NAME) continue;
+      const sameProject = name.startsWith("inventory-pr-" + self.registration.scope + "v");
+      const legacy = /^packrat-inventory-v5-runtime-\d+$/.test(name);
+      if (sameProject || (legacy && await caches.match(INDEX_URL, { cacheName: name }))) {
+        await caches.delete(name);
+      }
+    }
     await self.clients.claim();
   })());
 });
 
 self.addEventListener("fetch", event => {
-  if (event.request.method !== "GET") return;
-  const requestUrl = new URL(event.request.url);
-  if (requestUrl.origin !== self.location.origin) return;
-
-  if (event.request.mode === "navigate") {
-    if (!PAGE_PATHS.has(requestUrl.pathname)) return;
-    event.respondWith((async () => {
-      let response;
-      try {
-        response = await fetch(event.request);
-      } catch {
-        const cache = await caches.open(CACHE_NAME);
-        return (await cache.match(INDEX_URL)) || (await cache.match(ROOT_URL)) || Response.error();
-      }
-      if (response.ok) {
-        await caches.open(CACHE_NAME).then(cache => cache.put(INDEX_URL, response.clone())).catch(() => {});
-      }
-      return response;
-    })());
-    return;
-  }
-
-  if (!APP_FILES.has(requestUrl.href)) return;
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  const isPage = request.mode === "navigate" && PAGE_PATHS.has(url.pathname);
+  if (!isPage && !APP_FILES.has(request.url)) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME).catch(() => null);
-    const cached = await cache?.match(event.request).catch(() => null);
-    if (cached) return cached;
-    const response = await fetch(event.request);
-    if (response.ok && cache) await cache.put(event.request, response.clone()).catch(() => {});
+    if (cache) {
+      const cached = isPage
+        ? (await cache.match(INDEX_URL)) || (await cache.match(ROOT_URL))
+        : await cache.match(request);
+      if (cached) return cached;
+    }
+    const response = await fetch(request);
+    if (!isPage && response.ok && cache) await cache.put(request, response.clone()).catch(() => {});
     return response;
   })());
 });

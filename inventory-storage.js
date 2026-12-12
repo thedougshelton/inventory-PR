@@ -85,6 +85,9 @@ const inventoryStorage = (() => {
       id,
       recoveryCreatedAt: backup.recoveryCreatedAt || new Date().toISOString(),
       recoveryReason: backup.recoveryReason || "Recovery copy",
+      activeCount: backup.entries?.length || 0,
+      deletedCount: backup.deletedEntries?.length || 0,
+      photoCount: rows.filter(item => item?.photoDataUrl || item?.unitPhoto || item?.photoThumbDataUrl).length,
       photoRecoveryMode
     };
   }
@@ -168,6 +171,16 @@ const inventoryStorage = (() => {
     return (cachedAudits.get(presetKey)?.recoveries || []).map(metadata => ({ ...metadata }));
   }
 
+  function originalAudit(presetKey) {
+    const record = cachedAudits.get(presetKey);
+    if (!record) throw new Error("The original audit is unavailable.");
+    return { auditPreset: presetKey, revision: record.revision, values: { ...record.values } };
+  }
+
+  function latestRepairId(presetKey) {
+    return cachedAudits.get(presetKey)?.repairId || "";
+  }
+
   async function updateAudit(presetKey, expectedRevision, extraStores, update) {
     const connection = requireDatabase();
     const next = await transact(connection, [auditStoreName, ...extraStores], "readwrite", (transaction, read, done) => {
@@ -195,6 +208,17 @@ const inventoryStorage = (() => {
     }));
   }
 
+  // The raw strings and repaired values commit together. Repair archives are
+  // separate from the rolling five device copies, so a later save cannot evict them.
+  function repairAudit(presetKey, expectedRevision, pairs) {
+    return updateAudit(presetKey, expectedRevision, [recoveryStoreName], (record, transaction) => {
+      const repairId = "before-repair-" + record.revision;
+      const original = { auditPreset: presetKey, revision: expectedRevision, values: record.values };
+      transaction.objectStore(recoveryStoreName).add(recoveryRecord(presetKey, { id: repairId }, original));
+      return { ...record, repairId, values: { ...record.values, ...Object.fromEntries(pairs) } };
+    });
+  }
+
   function appendRecoveryCopy(presetKey, expectedRevision, backup) {
     return updateAudit(presetKey, expectedRevision, [recoveryStoreName], (record, transaction) => {
       const store = transaction.objectStore(recoveryStoreName);
@@ -213,5 +237,8 @@ const inventoryStorage = (() => {
     });
   }
 
-  return { initialize, getValue, getAuditRevision, getRecoveryCopies, writeAudit, appendRecoveryCopy, readRecoveryCopy };
+  return {
+    initialize, getValue, getAuditRevision, getRecoveryCopies, writeAudit, appendRecoveryCopy,
+    readRecoveryCopy, originalAudit, repairAudit, latestRepairId
+  };
 })();

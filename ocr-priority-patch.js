@@ -1,7 +1,10 @@
 (() => {
   "use strict";
 
-  const VALID_CODE = /^(?:D\d{5}|B\d{5}|C\d{5}|ZM\d{4}|TR\d{4}|PS\d{4}|[378]\d{5})$/;
+  // A previous offline page may fetch a newer scanner while updating.
+  const VALID_CODE = typeof STANDARD_CONTAINER_CODE === "undefined"
+    ? /^(?:[BCD]\d{5}|(?:ZM|TR|PS)\d{4}|[378]\d{5})$/
+    : STANDARD_CONTAINER_CODE;
   const ALLOWED_OCR_CHARACTERS = "BCDMPRSTZ0123456789";
   const DIGIT_OCR_CHARACTERS = "0123456789";
   const CONFUSION_GROUPS = ["0ODQUVY", "1ILJ", "2Z", "5S", "6GC", "8BAX", "38", "08", "17", "56", "MNHW", "EFPRK"];
@@ -76,8 +79,8 @@
   const addCandidate = (map, code, bonus = 0, reason = "OCR") => {
     const normalized = normalizeCode(code || "");
     if (!VALID_CODE.test(normalized) || IGNORED_UPLOADED_UNIT_CODES.has(normalized)) return;
-    const inventoryBonus = knownInventoryMatch(normalized) ? 1600 : 0;
-    const score = formatWeight(normalized) + bonus + inventoryBonus;
+    // Rank photo evidence independently. Only consult the uploaded list once the read is complete.
+    const score = formatWeight(normalized) + bonus;
     const previous = map.get(normalized);
     if (!previous || score > previous.score) map.set(normalized, { code: normalized, score, reason });
   };
@@ -182,9 +185,6 @@
     const compact = normalizeUpperText(text).replace(/[^A-Z0-9]+/g, "");
     const candidates = new Map();
     rawTextGroups(text).forEach(group => {
-      partialInventoryMatches(group).forEach(match => {
-        addCandidate(candidates, match.code, match.bonus, match.reason);
-      });
       if (ocrCropOrientation === "vertical" && /^\d{5}$/.test(group)) {
         addCandidate(candidates, "D" + group, 28, "vertical scan may have missed the leading D");
         if (group[0] === "3") {
@@ -203,7 +203,7 @@
 
     for (let index = 0; index <= compact.length - 6; index += 1) {
       const raw = compact.slice(index, index + 6);
-      addCandidate(candidates, raw, 50, "literal OCR read");
+      addCandidate(candidates, raw, 150, "literal OCR read");
 
       expandNumericTail(raw.slice(1)).forEach(tail => {
         if (matchesAny(raw[0], ["D", "0"])) addCandidate(candidates, "D" + tail, raw[0] === "D" ? 65 : 35, "likely D prefix");
@@ -223,9 +223,6 @@
         if (raw[0] === "P" && matchesAny(raw[1], ["S", "5"])) addCandidate(candidates, "PS" + tail, raw.startsWith("PS") ? 18 : 8, "unusual PS prefix");
       });
 
-      fuzzyInventoryMatches(raw).forEach(match => {
-        addCandidate(candidates, match.code, 900 - match.distance * 180, "close uploaded inventory match");
-      });
     }
 
     return [...candidates.values()].sort((a, b) => b.score - a.score);
@@ -594,17 +591,6 @@
       seedMap.set(code, { ...item, code });
     };
     ranked.forEach(addSeed);
-    uploadedCodes()
-      .filter(code => code !== ranked[0].code)
-      .map(code => ({ code, distance: codeDistance(ranked[0].code, code) }))
-      .filter(match => match.distance <= 1.5)
-      .sort((left, right) => left.distance - right.distance || formatWeight(right.code) - formatWeight(left.code))
-      .slice(0, 4)
-      .forEach(match => addSeed({
-        code: match.code,
-        reason: "close uploaded inventory alternative",
-        inventoryDistance: match.distance
-      }));
     visualAlternatives(ranked[0].code).forEach(code => addSeed({
       code,
       reason: "possible visual character variation - independently rechecked"
@@ -623,8 +609,7 @@
             ...item,
             score: bestScore
               - fallbackPenalty
-              - Math.max(0, (item.inventoryDistance || codeDistance(ranked[0].code, item.code)) - 0.25) * 110
-              + (knownInventoryMatch(item.code) ? 500 : 0)
+              - Math.max(0, codeDistance(ranked[0].code, item.code) - 0.25) * 110
               + (formatWeight(item.code) - formatWeight(ranked[0].code)) * 0.35
               - index * 4,
             appearances: 0,
@@ -1086,8 +1071,7 @@
     panel.style.gap = "6px";
     panel.style.margin = "4px 0 0";
     panel.style.padding = "0 0 2px";
-    panel.style.overflowX = "auto";
-    panel.style.overflowY = "hidden";
+    panel.style.flexWrap = "wrap";
     panel.style.maxWidth = "100%";
     ocrReviewPanel.insertBefore(panel, ocrReviewPanel.querySelector(".ocr-review-row"));
     return panel;
@@ -1159,31 +1143,19 @@
   };
 
   const completeSuggestionChoices = suggestions => {
-    const choices = new Map();
-    const add = item => {
-      const code = normalizeCode(item && item.code ? item.code : "");
-      if (!VALID_CODE.test(code) || choices.has(code)) return;
-      choices.set(code, { ...item, code });
-    };
-    suggestions.forEach(add);
-    const primary = [...choices.values()][0];
+    const primary = suggestions[0];
     if (!primary) return [];
-
-    uploadedCodes()
-      .filter(code => code !== primary.code)
-      .map(code => ({ code, distance: codeDistance(primary.code, code) }))
-      .filter(match => match.distance <= 1.5)
-      .sort((left, right) => left.distance - right.distance || formatWeight(right.code) - formatWeight(left.code))
-      .forEach(match => add({
-        code: match.code,
-        reason: "close uploaded inventory alternative"
-      }));
-
-    visualAlternatives(primary.code).forEach(code => add({
-      code,
-      reason: "possible visual character variation - verify carefully"
-    }));
-    return [...choices.values()].slice(0, 3);
+    const choices = [primary];
+    if (!knownInventoryMatch(primary.code)) {
+      fuzzyInventoryMatches(primary.code).slice(0, 2).forEach(({ code }) => {
+        choices.push({ code, fromList: true, reason: "similar number on the uploaded list" });
+      });
+    }
+    for (const item of suggestions.slice(1)) {
+      if (choices.length >= 3) break;
+      if (!choices.some(choice => choice.code === item.code)) choices.push(item);
+    }
+    return choices;
   };
 
   const showSuggestions = suggestions => {
@@ -1192,22 +1164,22 @@
     suggestions.slice(0, 3).forEach((item, index) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = (index === 0 ? "BEST: " : "") + item.code;
+      const label = item.fromList ? "LIST" : index === 0 ? "PHOTO" : "POSSIBLE";
+      button.textContent = label + " " + item.code;
       button.title = item.reason || "OCR suggestion";
-      button.setAttribute("aria-label", item.code + ". " + (item.reason || "OCR suggestion"));
+      button.setAttribute("aria-label", label + " " + item.code + ". " + (item.reason || "OCR suggestion"));
       button.style.flex = "0 0 auto";
       button.style.width = "auto";
       button.style.minWidth = index === 0 ? "104px" : "82px";
-      button.style.maxWidth = "145px";
-      button.style.height = "34px";
-      button.style.minHeight = "34px";
+      button.style.maxWidth = "100%";
+      button.style.minHeight = "44px";
       button.style.padding = "5px 9px";
       button.style.fontSize = "0.82rem";
       button.style.lineHeight = "1";
       button.style.whiteSpace = "nowrap";
       button.addEventListener("click", () => {
         ocrReviewInput.value = item.code;
-        updateOcrReviewButton();
+        ocrReviewInput.dispatchEvent(new Event("input", { bubbles: true }));
         setOcrStatus("SELECTED " + item.code + ". " + (item.reason ? item.reason + ". " : "") + "VERIFY ALL 6 CHARACTERS, THEN CONFIRM & SAVE.", "warning");
       });
       panel.appendChild(button);
@@ -1215,7 +1187,6 @@
     panel.hidden = suggestions.length === 0;
   };
 
-  isOcrContainerCode = code => VALID_CODE.test(normalizeCode(code || ""));
   ocrLiteralCandidateCodes = text => priorityCandidateObjects(text).map(item => item.code);
 
   let activeScanId = 0;
@@ -1244,12 +1215,7 @@
   scanContainerNumberFromImageData = async function scanContainerNumberFromImageDataAdvanced(originalImageData) {
     if (!originalImageData || ocrScanRunning || ocrCropState?.presetKey !== activeCloudPresetKey) return;
     if (requireUnlocked("scan a container number")) return;
-    if (typeof Tesseract === "undefined" || !Tesseract.createWorker) {
-      setOcrStatus("OCR did not load. Reopen the app after one successful online visit.", "error");
-      setStatus("OCR did not load. Type the container number manually.", "error");
-      input.focus();
-      return;
-    }
+    if (!window.Tesseract?.createWorker) return offerManualScanReview();
 
     const scanId = ++activeScanId;
     const orientation = ocrCropOrientation;
@@ -1432,7 +1398,7 @@
           }
         });
         passCandidates.slice(0, 3).forEach((candidate, rank) => {
-          const vote = 60 * (3 - rank) + (attempt.reliabilityBonus || 0) + (knownInventoryMatch(candidate.code) ? 180 : 0);
+          const vote = 60 * (3 - rank) + (attempt.reliabilityBonus || 0);
           [...candidate.code].forEach((character, position) => {
             const votes = positionVotes[position];
             votes.set(character, (votes.get(character) || 0) + vote);
@@ -1444,9 +1410,7 @@
         return [...votes.entries()].sort((left, right) => right[1] - left[1])[0]?.[0] || "";
       }).join("");
       if (VALID_CODE.test(consensusCode) && !totals.has(consensusCode)) {
-        const consensusScore = formatWeight(consensusCode)
-          + (knownInventoryMatch(consensusCode) ? 1600 : 0)
-          + 85;
+        const consensusScore = formatWeight(consensusCode) + 85;
         totals.set(consensusCode, consensusScore);
         appearances.set(consensusCode, 1);
         confidenceByCode.set(consensusCode, 0);
@@ -1477,7 +1441,8 @@
             : "NO RELIABLE NUMBER FOUND. TYPE THE 6 CHARACTERS BELOW.",
           "warning"
         );
-        showSuggestions([]);
+        const listOnly = fiveCharacterRead ? partialInventoryMatches(fiveCharacterRead).slice(0, 2) : [];
+        showSuggestions(listOnly.map(item => ({ ...item, fromList: true })));
         setStatus("OCR could not produce a safe suggestion. Type it manually or try another photo.", "warning");
         return;
       }
@@ -1487,7 +1452,10 @@
       confirmActiveScan(scanId);
       const best = ranked[0];
       const choices = completeSuggestionChoices(ranked);
-      showOcrReview(best.code, "BEST SUGGESTION: " + best.code + ". " + qualityNote + (best.reason ? best.reason.toUpperCase() + ". " : "") + (knownInventoryMatch(best.code) ? "MATCHES THE UPLOADED INVENTORY. " : "") + (best.appearances > 1 ? "SUPPORTED BY MULTIPLE IMAGE PASSES. " : "SINGLE-PASS RESULT - CHECK CAREFULLY. ") + "SELECT AN OPTION OR EDIT THE NUMBER, VERIFY THE PHOTO, THEN CONFIRM & SAVE.", "warning");
+      const listMessage = !uploadedCodes().length ? "" : knownInventoryMatch(best.code)
+        ? "This number matches the inventory list. "
+        : "This number is missing from the list. Check the photo before choosing a similar number. ";
+      showOcrReview(best.code, "Photo suggests " + best.code + ". " + listMessage + qualityNote + "Check all six characters before saving.", "warning");
       showSuggestions(choices);
       setStatus("OCR suggestions are waiting for your verification. Nothing has been saved.", "warning");
     } catch (error) {
@@ -1496,8 +1464,7 @@
         await resetOcrWorker();
       }
       if (wasCancelled || scanId !== activeScanId) return;
-      setOcrStatus("OCR FAILED: " + error.message, "error");
-      setStatus("OCR failed. Type the container number manually or try another photo.", "error");
+      offerManualScanReview();
     } finally {
       if (scanId === activeScanId) {
         ocrScanRunning = false;

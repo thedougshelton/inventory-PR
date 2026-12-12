@@ -1,0 +1,4 @@
+# Local migration workspace for the separate ZS application
+/.inventory-zs-migration/
+/node_modules/
+/test-results/

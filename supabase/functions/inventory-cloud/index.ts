@@ -11,6 +11,13 @@ const FULL_AUDIT_KEYS = new Set([
   "TAMPA_MONTHLY_AUDIT_FULL_AUDIT",
   "TAMPA_VACANT_UNIT_AUDIT_FULL_AUDIT",
 ]);
+const LIST_SYNC_KEYS = new Set([...ALLOWED_SYNC_KEYS].filter(key => !FULL_AUDIT_KEYS.has(key)));
+const LIST_WATCH_MS = 30 * 24 * 60 * 60 * 1000;
+const ZIPPY_SYNC_KEYS = new Set([
+  "ZIPPY_SHELL_WAREHOUSE_AUDIT",
+  "ZIPPY_SHELL_WAREHOUSE_PRODUCT_IN",
+  "ZIPPY_SHELL_WAREHOUSE_PRODUCT_OUT",
+]);
 const MAX_PAYLOAD_BYTES = 4_750_000;
 const MAX_HISTORY_VERSIONS = 5;
 const MAX_FAILURES = 5;
@@ -29,6 +36,7 @@ function responseHeaders(origin: string): HeadersInit {
     "Access-Control-Allow-Headers": "apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Content-Type": "application/json",
+    "Cache-Control": "no-store",
     "Vary": "Origin",
   };
 }
@@ -61,6 +69,89 @@ function timingSafeEqual(left: string, right: string): boolean {
   return difference === 0;
 }
 
+async function readCloudSecurity(supabase: ReturnType<typeof createClient>, zippy = false) {
+  const { data, error } = await supabase.from("inventory_pr_cloud_security")
+    .select(zippy ? "*" : "pin_salt,pin_hash").eq("config_id", 1).single();
+  if (error || !data) throw new Error("Cloud security is not configured.");
+  return data;
+}
+
+// The device can check the two PR list timestamps and counts, but still needs a
+// PIN to load or save any data. Changing the PIN or server key revokes watches.
+async function signListWatch(serverKey: string, pinHash: string, expiresAt: number): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(serverKey),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const header = "v1." + expiresAt;
+  const message = encoder.encode("inventory-pr:list_status:" + header + ":" + pinHash);
+  const signature = await crypto.subtle.sign("HMAC", key, message);
+  const hex = [...new Uint8Array(signature)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return header + "." + hex;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function listContainerCount(syncKey: string, payload: unknown): number {
+  if (!LIST_SYNC_KEYS.has(syncKey) || !isRecord(payload) || !isRecord(payload.occupiedMaster)) return 0;
+  const preset = syncKey === "TAMPA_MONTHLY_AUDIT" ? "tampa" : "tampa_vacant";
+  // Older list uploads had no version or preset. Never accept a full audit here.
+  if ("entries" in payload || "deletedEntries" in payload || "editLocked" in payload ||
+      "entries" in payload.occupiedMaster || "deletedEntries" in payload.occupiedMaster ||
+      (payload.syncType !== undefined && payload.syncType !== "monthlyOccupiedList") ||
+      (payload.auditPreset !== undefined && payload.auditPreset !== preset) ||
+      (payload.listVersion !== undefined && (payload.listVersion !== 1 ||
+        payload.auditPreset !== preset || payload.syncType !== "monthlyOccupiedList"))) return 0;
+  const codes = payload.occupiedMaster.codes;
+  if (!Array.isArray(codes) || !codes.every(code => typeof code === "string" && /^[A-Z0-9]{6}$/.test(code)) ||
+      new Set(codes).size !== codes.length) return 0;
+  return codes.length;
+}
+
+type PinAttempt = { failed_attempts: number; window_started: string; blocked_until: string | null };
+
+async function readPinAttempt(supabase: ReturnType<typeof createClient>, clientKey: string): Promise<PinAttempt | null> {
+  const { data, error } = await supabase.from("inventory_pr_cloud_attempts")
+    .select("failed_attempts,window_started,blocked_until").eq("client_key", clientKey).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+async function recordFailedPin(
+  supabase: ReturnType<typeof createClient>,
+  clientKey: string,
+  attempt: PinAttempt | null,
+  now: Date,
+): Promise<boolean> {
+  for (let retry = 0; retry < MAX_FAILURES; retry += 1) {
+    if (attempt?.blocked_until && Date.parse(attempt.blocked_until) > now.getTime()) return true;
+    const windowStarted = attempt ? new Date(attempt.window_started) : now;
+    const insideWindow = now.getTime() - windowStarted.getTime() < FAILURE_WINDOW_MS;
+    const failedAttempts = insideWindow ? Number(attempt?.failed_attempts || 0) + 1 : 1;
+    const blocked = failedAttempts >= MAX_FAILURES;
+    const next = {
+      failed_attempts: failedAttempts,
+      window_started: insideWindow ? windowStarted.toISOString() : now.toISOString(),
+      blocked_until: blocked ? new Date(now.getTime() + BLOCK_MS).toISOString() : null,
+      updated_at: now.toISOString(),
+    };
+    if (attempt) {
+      const { data, error } = await supabase.from("inventory_pr_cloud_attempts").update(next)
+        .eq("client_key", clientKey).eq("failed_attempts", attempt.failed_attempts)
+        .eq("window_started", attempt.window_started).select("client_key").maybeSingle();
+      if (error) throw error;
+      if (data) return blocked;
+    } else {
+      const { error } = await supabase.from("inventory_pr_cloud_attempts").insert({ client_key: clientKey, ...next });
+      if (!error) return blocked;
+      if (error.code !== "23505") throw error;
+    }
+    attempt = await readPinAttempt(supabase, clientKey);
+  }
+  return true;
+}
+
 function revisionPrefix(syncKey: string): string {
   return syncKey + "_REV_";
 }
@@ -80,51 +171,70 @@ Deno.serve(async request => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: responseHeaders(origin) });
   if (request.method !== "POST") return jsonResponse(origin, 405, { error: "Method is not allowed." });
 
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(origin, 400, { error: "Invalid JSON request." });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse(origin, 400, { error: "Cloud request must be a JSON object." });
+  }
+
   try {
     const key = secretKey();
     const url = Deno.env.get("SUPABASE_URL") || "";
     if (!key || !url) throw new Error("Cloud function is not configured.");
     const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-    const body = await request.json();
-    const pin = String(body.pin || "").trim();
+    const pin = typeof body.pin === "string" ? body.pin.trim() : "";
     const action = String(body.action || "").toLowerCase();
+    if (body.app !== undefined && body.app !== "pr" && body.app !== "zs") {
+      return jsonResponse(origin, 400, { error: "Unknown inventory app." });
+    }
+    const zippy = body.app === "zs";
+    const cloudTable = "inventory_pr_secure_cloud";
+    if (!zippy && action === "list_status") {
+      const syncKey = body.syncKey;
+      if (!LIST_SYNC_KEYS.has(syncKey)) return jsonResponse(origin, 400, { error: "Invalid inventory list slot." });
+      const watch = typeof body.listWatch === "string" ? body.listWatch : "";
+      const expiresAt = Number(/^v1\.(\d{13})\.[0-9a-f]{64}$/.exec(watch)?.[1]);
+      const unauthorized = () => jsonResponse(origin, 401, { error: "List check expired. Enter your PIN to check again." });
+      if (!(expiresAt > Date.now())) return unauthorized();
+      const security = await readCloudSecurity(supabase);
+      if (!timingSafeEqual(watch, await signListWatch(key, security.pin_hash, expiresAt))) return unauthorized();
+
+      const { data, error } = await supabase.from("inventory_pr_secure_cloud")
+        .select("updated_at,payload").eq("sync_key", syncKey).maybeSingle();
+      if (error) throw error;
+      const count = listContainerCount(syncKey, data?.payload);
+      return jsonResponse(origin, 200, {
+        list: data && count ? { sync_key: syncKey, updated_at: data.updated_at, count } : null,
+      });
+    }
     if (!/^\d{4}$/.test(pin)) return jsonResponse(origin, 401, { error: "Incorrect cloud PIN." });
+    if (zippy && action !== "save" && action !== "load") {
+      return jsonResponse(origin, 400, { error: "Unsupported inventory cloud action." });
+    }
 
     const forwarded = request.headers.get("x-forwarded-for") || request.headers.get("cf-connecting-ip") || "unknown";
     const clientKey = await sha256("inventory-pr:" + forwarded.split(",")[0].trim());
     const now = new Date();
-    const { data: attempt } = await supabase
-      .from("inventory_pr_cloud_attempts")
-      .select("failed_attempts,window_started,blocked_until")
-      .eq("client_key", clientKey)
-      .maybeSingle();
+    const attempt = await readPinAttempt(supabase, clientKey);
 
     if (attempt?.blocked_until && new Date(attempt.blocked_until) > now) {
       return jsonResponse(origin, 429, { error: "Too many incorrect PIN attempts. Try again in 15 minutes." });
     }
 
-    const { data: security, error: securityError } = await supabase
-      .from("inventory_pr_cloud_security")
-      .select("pin_salt,pin_hash")
-      .eq("config_id", 1)
-      .single();
-    if (securityError || !security) throw new Error("Cloud security is not configured.");
-
+    const security = await readCloudSecurity(supabase, zippy);
+    // Existing installations have no opt-in field. Enable ZS only at the shared PIN cutover.
+    if (zippy && security.zs_enabled !== true) {
+      return jsonResponse(origin, 503, { error: "Protected ZS sync is not enabled yet." });
+    }
     const enteredHash = await sha256(security.pin_salt + pin);
     if (!timingSafeEqual(enteredHash, security.pin_hash)) {
-      const windowStarted = attempt?.window_started ? new Date(attempt.window_started) : now;
-      const insideWindow = now.getTime() - windowStarted.getTime() < FAILURE_WINDOW_MS;
-      const failedAttempts = insideWindow ? Number(attempt?.failed_attempts || 0) + 1 : 1;
-      const blockedUntil = failedAttempts >= MAX_FAILURES ? new Date(now.getTime() + BLOCK_MS).toISOString() : null;
-      await supabase.from("inventory_pr_cloud_attempts").upsert({
-        client_key: clientKey,
-        failed_attempts: failedAttempts,
-        window_started: insideWindow ? windowStarted.toISOString() : now.toISOString(),
-        blocked_until: blockedUntil,
-        updated_at: now.toISOString(),
-      });
-      return jsonResponse(origin, failedAttempts >= MAX_FAILURES ? 429 : 401, {
-        error: failedAttempts >= MAX_FAILURES
+      const blocked = await recordFailedPin(supabase, clientKey, attempt, now);
+      return jsonResponse(origin, blocked ? 429 : 401, {
+        error: blocked
           ? "Too many incorrect PIN attempts. Try again in 15 minutes."
           : "Incorrect cloud PIN.",
       });
@@ -132,31 +242,84 @@ Deno.serve(async request => {
 
     await supabase.from("inventory_pr_cloud_attempts").delete().eq("client_key", clientKey);
 
+    // ZS saves the complete audit and list together. Preserve the database revision
+    // checks and backup trigger instead of allowing separate table writes.
+    if (zippy) {
+      const { syncKey, revision, records } = body;
+      if (!ZIPPY_SYNC_KEYS.has(syncKey)) return jsonResponse(origin, 400, { error: "Invalid ZS audit." });
+      if (action === "save") {
+        const full = syncKey + "_FULL_AUDIT";
+        const valid = isRecord(revision) && ["monthly", "full"].every(part =>
+          revision[part] === null || (typeof revision[part] === "string" && revision[part].length > 0)) &&
+          Array.isArray(records) && records.length === 2 &&
+          records.every(row => isRecord(row) && isRecord(row.payload)) &&
+          records.some(row => row.sync_key === full && Array.isArray(row.payload.entries) &&
+            Array.isArray(row.payload.deletedEntries) && row.payload.syncType === "fullAuditBackup") &&
+          records.some(row => row.sync_key === syncKey && row.payload.syncType === "monthlyOccupiedList" &&
+            Array.isArray(row.payload.occupiedMaster?.codes));
+        if (!valid) return jsonResponse(origin, 400, { error: "Both ZS records and their revisions are required." });
+      }
+      const { data, error } = action === "save"
+        ? await supabase.rpc("save_zippy_inventory_audit", {
+          p_sync_key: syncKey, p_expected_revision: revision, p_records: records,
+        })
+        : await supabase.rpc("read_zippy_inventory_audit", { p_sync_key: syncKey });
+      if (error?.code === "PT409") {
+        return jsonResponse(origin, 409, { code: "PT409", error: "The cloud audit has a newer revision." });
+      }
+      if (error || !isRecord(data)) throw new Error("ZS sync failed.");
+      return jsonResponse(origin, 200, data);
+    }
+
+    const watch = body.wantListWatch === true && (action === "save" || action === "load")
+      ? { listWatch: await signListWatch(key, security.pin_hash, Date.now() + LIST_WATCH_MS) }
+      : {};
+
     if (action === "save") {
       const record = body.record || {};
       const syncKey = String(record.sync_key || "");
       if (!ALLOWED_SYNC_KEYS.has(syncKey)) return jsonResponse(origin, 400, { error: "Invalid audit cloud slot." });
-      if (!record.payload || typeof record.payload !== "object") return jsonResponse(origin, 400, { error: "Audit payload is missing." });
+      if (!record.payload || typeof record.payload !== "object" || Array.isArray(record.payload)) {
+        return jsonResponse(origin, 400, { error: "Audit payload is missing or invalid." });
+      }
+      const isFullAudit = FULL_AUDIT_KEYS.has(syncKey);
+      if (isFullAudit && (!Array.isArray(record.payload.entries) || !Array.isArray(record.payload.deletedEntries))) {
+        return jsonResponse(origin, 400, { error: "Audit payload must contain active and deleted entries." });
+      }
       const payloadBytes = new TextEncoder().encode(JSON.stringify(record.payload)).length;
       if (payloadBytes > MAX_PAYLOAD_BYTES) return jsonResponse(origin, 413, { error: "Audit is too large for cloud save." });
+      const isList = LIST_SYNC_KEYS.has(syncKey);
+      if (isList && !listContainerCount(syncKey, record.payload)) {
+        return jsonResponse(origin, 400, { error: "Expected a valid inventory list for this audit." });
+      }
+      if (isList && body.expectedUpdatedAt !== undefined && typeof body.expectedUpdatedAt !== "string") {
+        return jsonResponse(origin, 400, { error: "Invalid inventory list revision." });
+      }
 
-      const updatedAt = now.toISOString();
       const updatedBy = String(record.updated_by || "").toUpperCase().slice(0, 64);
-      const isFullAudit = FULL_AUDIT_KEYS.has(syncKey);
       const expectedUpdatedAt = String(body.expectedUpdatedAt || "");
-      const force = body.force === true;
       const { data: current, error: currentError } = await supabase
-        .from("inventory_pr_secure_cloud")
+        .from(cloudTable)
         .select("sync_key,payload,updated_at,updated_by")
         .eq("sync_key", syncKey)
         .maybeSingle();
       if (currentError) throw currentError;
 
-      if (isFullAudit && current && !force && (!expectedUpdatedAt || expectedUpdatedAt !== current.updated_at)) {
+      // Older PR clients can send the SiteLink list as a full audit with no scans.
+      // Clearing a completed audit is local and must never erase the cloud record.
+      if (isFullAudit && !record.payload.entries.length && !record.payload.deletedEntries.length &&
+          (current?.payload?.entries?.length || current?.payload?.deletedEntries?.length)) {
+        return jsonResponse(origin, 400, {
+          error: "An empty audit cannot replace saved scans. Use Send List to Phone to transfer only the list.",
+        });
+      }
+
+      const suppliedRevision = isList && typeof body.expectedUpdatedAt === "string";
+      if (((isFullAudit && current) || suppliedRevision) && expectedUpdatedAt !== (current?.updated_at || "")) {
         return jsonResponse(origin, 409, {
           error: "A newer cloud version exists. Load it first or explicitly overwrite it.",
           code: "CLOUD_CONFLICT",
-          current: { sync_key: current.sync_key, updated_at: current.updated_at, updated_by: current.updated_by },
+          current: current ? { sync_key: current.sync_key, updated_at: current.updated_at, updated_by: current.updated_by } : null,
         });
       }
 
@@ -170,19 +333,22 @@ Deno.serve(async request => {
         if (historyError) throw historyError;
       }
 
+      const previousTime = Date.parse(current?.updated_at || "");
+      const updatedAt = new Date(Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0)).toISOString();
       let savedRow = null;
       if (current) {
-        let updateQuery = supabase.from("inventory_pr_secure_cloud").update({
+        let updateQuery = supabase.from(cloudTable).update({
           payload: record.payload,
           updated_at: updatedAt,
           updated_by: updatedBy,
         }).eq("sync_key", syncKey);
-        if (isFullAudit && !force) updateQuery = updateQuery.eq("updated_at", expectedUpdatedAt);
+        if (isFullAudit) updateQuery = updateQuery.eq("updated_at", expectedUpdatedAt);
+        if (isList) updateQuery = updateQuery.eq("updated_at", current.updated_at);
         const { data, error } = await updateQuery.select("sync_key,updated_at,updated_by").maybeSingle();
         if (error) throw error;
         if (!data) {
           const { data: newest } = await supabase
-            .from("inventory_pr_secure_cloud")
+            .from(cloudTable)
             .select("sync_key,updated_at,updated_by")
             .eq("sync_key", syncKey)
             .maybeSingle();
@@ -194,7 +360,7 @@ Deno.serve(async request => {
         }
         savedRow = data;
       } else {
-        const { data, error } = await supabase.from("inventory_pr_secure_cloud").insert({
+        const { data, error } = await supabase.from(cloudTable).insert({
           sync_key: syncKey,
           payload: record.payload,
           updated_at: updatedAt,
@@ -203,7 +369,7 @@ Deno.serve(async request => {
         if (error) {
           if (error.code === "23505") {
             const { data: newest } = await supabase
-              .from("inventory_pr_secure_cloud")
+              .from(cloudTable)
               .select("sync_key,updated_at,updated_by")
               .eq("sync_key", syncKey)
               .maybeSingle();
@@ -219,20 +385,28 @@ Deno.serve(async request => {
       }
 
       if (isFullAudit) {
-        const { data: revisions, error: revisionsError } = await supabase
-          .from("inventory_pr_secure_cloud")
-          .select("sync_key,updated_at")
-          .like("sync_key", revisionPrefix(syncKey) + "%")
-          .order("updated_at", { ascending: false });
-        if (revisionsError) throw revisionsError;
-        const removeKeys = (revisions || []).slice(MAX_HISTORY_VERSIONS).map(row => row.sync_key);
-        if (removeKeys.length) {
-          const { error: pruneError } = await supabase.from("inventory_pr_secure_cloud").delete().in("sync_key", removeKeys);
-          if (pruneError) throw pruneError;
+        try {
+          const { data: revisions, error: revisionsError } = await supabase
+            .from("inventory_pr_secure_cloud")
+            .select("sync_key,updated_at")
+            .like("sync_key", revisionPrefix(syncKey) + "%")
+            .order("updated_at", { ascending: false });
+          if (revisionsError) throw revisionsError;
+          const removeKeys = (revisions || [])
+            .filter(row => isAllowedRevision(syncKey, row.sync_key))
+            .slice(MAX_HISTORY_VERSIONS)
+            .map(row => row.sync_key);
+          if (removeKeys.length) {
+            const { error: pruneError } = await supabase.from("inventory_pr_secure_cloud").delete().in("sync_key", removeKeys);
+            if (pruneError) throw pruneError;
+          }
+        } catch {
+          // The save has already committed. Leave older versions available for a later cleanup.
+          console.error("Inventory cloud history cleanup failed");
         }
       }
 
-      return jsonResponse(origin, 200, { row: savedRow });
+      return jsonResponse(origin, 200, { row: savedRow, ...watch });
     }
 
     if (action === "load") {
@@ -240,11 +414,11 @@ Deno.serve(async request => {
       const syncKeys = [...new Set(requested)].filter(keyValue => ALLOWED_SYNC_KEYS.has(keyValue)).slice(0, 2);
       if (!syncKeys.length) return jsonResponse(origin, 400, { error: "Invalid audit cloud slot." });
       const { data, error } = await supabase
-        .from("inventory_pr_secure_cloud")
+        .from(cloudTable)
         .select("sync_key,payload,updated_at,updated_by")
         .in("sync_key", syncKeys);
       if (error) throw error;
-      return jsonResponse(origin, 200, { rows: data || [] });
+      return jsonResponse(origin, 200, { rows: data || [], ...watch });
     }
 
     if (action === "history") {
