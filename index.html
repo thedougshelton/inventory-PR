@@ -185,6 +185,7 @@
     .field-group { margin-bottom: 16px; }
 
     input[type="text"],
+    input[type="search"],
     input[type="number"],
     input[type="file"],
     textarea,
@@ -1175,31 +1176,53 @@
 
     .audit-metrics { margin-top: 12px; }
 
-    .audit-comparison-list {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 12px;
+    .audit-discrepancy-review {
+      margin-top: 16px;
     }
 
-    .audit-group {
+    .audit-discrepancy-controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+      gap: 10px;
+    }
+
+    .audit-comparison-list {
+      display: grid;
+      gap: 8px;
+      list-style: none;
+      margin: 10px 0 0;
+      padding: 0;
+    }
+
+    .audit-discrepancy-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      min-width: 0;
+      padding: 10px 12px;
       border: 1px solid var(--border);
       border-radius: 14px;
       background: #fff;
-      padding: 10px;
-      min-width: 0;
     }
 
-    .audit-group h3 {
-      font-size: 14px;
-      margin-bottom: 8px;
-    }
-
-    .audit-sample {
-      color: var(--muted);
-      font-size: 13px;
-      line-height: 1.45;
+    .audit-discrepancy-row strong,
+    .audit-discrepancy-row .small {
+      display: block;
       overflow-wrap: anywhere;
+    }
+
+    .audit-discrepancy-row button,
+    .audit-discrepancy-pagination button {
+      min-height: 44px;
+    }
+
+    .audit-discrepancy-pagination:not([hidden]) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
     }
 
     .warning-list {
@@ -1466,8 +1489,7 @@
       .two-col,
       .three-col,
       .confirm-row,
-      .edit-grid,
-      .audit-comparison-list {
+      .edit-grid {
         grid-template-columns: 1fr;
       }
 
@@ -1679,7 +1701,35 @@
         <div class="preview-metric"><div class="label">ON INVENTORY NOT SCANNED</div><strong id="occupiedMissingCount">0</strong></div>
         <div class="preview-metric"><div class="label">SCANNED BUT NOT ON INVENTORY</div><strong id="occupiedExtraCount">0</strong></div>
       </div>
-          <div id="occupiedComparisonList" class="audit-comparison-list"></div>
+          <section id="auditDiscrepancyReview" class="audit-discrepancy-review" aria-labelledby="auditDiscrepancyHeading" hidden>
+            <h3 id="auditDiscrepancyHeading">Review Discrepancies</h3>
+            <div class="audit-discrepancy-controls">
+              <div>
+                <label for="auditDiscrepancySearch">Search container number</label>
+                <input id="auditDiscrepancySearch" type="search" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+              </div>
+              <div>
+                <label for="auditDiscrepancyFilter">Discrepancy type</label>
+                <select id="auditDiscrepancyFilter">
+                  <option value="all">All discrepancies</option>
+                  <option value="missing">Missing containers</option>
+                  <option value="extra">Extra scans</option>
+                  <option value="size">Size mismatches</option>
+                </select>
+              </div>
+            </div>
+            <p id="auditDiscrepancyCount" class="small" role="status"></p>
+            <div id="auditDiscrepancyActionStatus" class="status warning" role="status" hidden></div>
+            <ul id="occupiedComparisonList" class="audit-comparison-list" role="list"></ul>
+            <div id="auditDiscrepancyPagination" class="audit-discrepancy-pagination" hidden>
+              <button id="auditDiscrepancyPrevious" type="button" aria-controls="occupiedComparisonList">Previous Page</button>
+              <button id="auditDiscrepancyNext" type="button" aria-controls="occupiedComparisonList">Next Page</button>
+            </div>
+          </section>
+          <details id="occupiedMatchedSample" hidden>
+            <summary>Matched Containers</summary>
+            <p id="occupiedMatchedSampleText" class="small"></p>
+          </details>
         </div>
       </details>
     </section>
@@ -1822,12 +1872,14 @@
         <button id="unlockBtn" type="button">Unlock Editing</button>
       </div>
 
-      <button id="toggleImportPanelBtn" class="keyboard-toggle" type="button" aria-expanded="false" aria-controls="importPanel">Open Backup Import</button>
+      <button id="toggleImportPanelBtn" class="keyboard-toggle" type="button" aria-expanded="false" aria-controls="importPanel">Open Audit Backups</button>
       <div id="importPanel" class="compact-import-panel" hidden>
         <div class="list-head">
-          <h2>Backup Import</h2>
-          <span class="small">JSON, TXT, CSV, OR XLSX</span>
+          <h2>Audit Backups</h2>
         </div>
+        <button id="downloadFullAuditBackupBtn" type="button" disabled>Download Full Audit Backup</button>
+        <p class="help">Includes saved entries, deleted history, photos, and uploaded inventory for the selected audit.</p>
+        <div id="backupDownloadStatus" class="status info" role="status" hidden></div>
         <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-controls="backupFileInput">
           <strong>Drop backup file here</strong>
           <span class="small">OR CLICK TO CHOOSE JSON, TXT, CSV, OR XLSX</span>
@@ -2050,6 +2102,8 @@
     const CLOUD_SYNC_NAME_KEY = "warehouse_inventory_cloud_sync_name_v1";
     const CLOUD_FUNCTION = "inventory-cloud";
     const CLOUD_MAX_PAYLOAD_BYTES = 4_750_000;
+    const PORTABLE_BACKUP_TYPE = "inventoryPrFullAudit";
+    const PORTABLE_BACKUP_VERSION = 1;
     const DEFAULT_CLOUD_URL = "https://yxrqclpcggymogksaksx.supabase.co";
     const DEFAULT_CLOUD_PUBLISHABLE_KEY = "sb_publishable_0DGNrasYAczpaQS95MFJcg_GUVLej-Z";
     const DEFAULT_CLOUD_SYNC_NAME = "TAMPA_MONTHLY_AUDIT";
@@ -2102,6 +2156,8 @@
     const entryModeBtn = document.getElementById("entryModeBtn");
 
     const backupFileInput = document.getElementById("backupFileInput");
+    const downloadFullAuditBackupBtn = document.getElementById("downloadFullAuditBackupBtn");
+    const backupDownloadStatus = document.getElementById("backupDownloadStatus");
     const importBackupBtn = document.getElementById("importBackupBtn");
     const clearFileBtn = document.getElementById("clearFileBtn");
     const dropZone = document.getElementById("dropZone");
@@ -2128,7 +2184,19 @@
     const occupiedFoundCount = document.getElementById("occupiedFoundCount");
     const occupiedMissingCount = document.getElementById("occupiedMissingCount");
     const occupiedExtraCount = document.getElementById("occupiedExtraCount");
+    const inventoryAuditDetails = document.getElementById("inventoryAuditDetails");
+    const auditDiscrepancyReview = document.getElementById("auditDiscrepancyReview");
+    const auditDiscrepancySearch = document.getElementById("auditDiscrepancySearch");
+    const auditDiscrepancyFilter = document.getElementById("auditDiscrepancyFilter");
+    const auditDiscrepancyCount = document.getElementById("auditDiscrepancyCount");
+    const auditDiscrepancyActionStatus = document.getElementById("auditDiscrepancyActionStatus");
     const occupiedComparisonList = document.getElementById("occupiedComparisonList");
+    const auditDiscrepancyPagination = document.getElementById("auditDiscrepancyPagination");
+    const auditDiscrepancyPrevious = document.getElementById("auditDiscrepancyPrevious");
+    const auditDiscrepancyNext = document.getElementById("auditDiscrepancyNext");
+    const occupiedMatchedSample = document.getElementById("occupiedMatchedSample");
+    const occupiedMatchedSampleText = document.getElementById("occupiedMatchedSampleText");
+    const AUDIT_DISCREPANCY_PAGE_SIZE = 25;
     const cloudPresetSelect = document.getElementById("cloudPreset");
     const loadCloudCombinedBtn = document.getElementById("loadCloudCombinedBtn");
     const uploadCloudBtn = saveCloudBtn;
@@ -2240,6 +2308,10 @@
     let editLocked = false;
     let editingSequence = null;
     let pendingDeleteSequence = null;
+    let auditDiscrepancyRows = null;
+    let latestAuditComparison = null;
+    let auditDiscrepancyPage = 0;
+    let discrepancyEditSequence = null;
     let pendingImport = null;
     let importPreviewRequest = 0;
     let occupiedImportRequest = 0;
@@ -3258,20 +3330,13 @@
     async function prepareOcrSourcePhoto(file) {
       const objectUrl = URL.createObjectURL(file);
       try {
-        const image = await loadImageFromDataUrl(objectUrl);
+        const image = await loadImageFromDataUrl(objectUrl).catch(async () => {
+          const dataUrl = await readImageFileAsDataUrl(file);
+          return loadImageFromDataUrl(dataUrl);
+        });
         // Keep distant container lettering crisp enough for the OCR crop while
         // still placing a firm ceiling on mobile canvas memory.
-        const maxLongSide = 2560;
-        const scale = Math.min(1, maxLongSide / Math.max(image.width, image.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
-        const context = canvas.getContext("2d", { alpha: false });
-        if (!context) throw new Error("This browser could not prepare the OCR photo.");
-        context.fillStyle = "#FFFFFF";
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL("image/jpeg", 0.96);
+        return imageToJpegDataUrl(image, 2560, 0.96);
       } finally {
         URL.revokeObjectURL(objectUrl);
       }
@@ -4152,6 +4217,7 @@
 
     function resetEntryActionPanels() {
       editingSequence = null;
+      discrepancyEditSequence = null;
       pendingDeleteSequence = null;
       pendingPhotoTarget = null;
       editPanel.classList.remove("open");
@@ -4280,7 +4346,13 @@
       editPanel.classList.remove("open");
       editCode.value = "";
       editPhotoBtn.textContent = "Take/Replace Photo";
-      focusActiveEntryAction(sequence, "edit");
+      if (discrepancyEditSequence === sequence && inventoryAuditDetails.open && !auditDiscrepancyReview.hidden) {
+        const action = occupiedComparisonList.querySelector('button[data-discrepancy-sequence="' + sequence + '"]');
+        (action || auditDiscrepancySearch).focus();
+      } else {
+        focusActiveEntryAction(sequence, "edit");
+      }
+      discrepancyEditSequence = null;
     }
 
     async function saveEdit() {
@@ -4487,7 +4559,7 @@
       a.click();
       a.remove();
 
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
     }
 
     function expectedCodeSet() {
@@ -5281,6 +5353,27 @@
       };
     }
 
+    function downloadFullAuditBackup() {
+      if (!ensureCurrentAudit()) return;
+      backupDownloadStatus.hidden = false;
+      try {
+        const backup = {
+          ...buildFullAuditBackup(),
+          backupType: PORTABLE_BACKUP_TYPE,
+          backupFormatVersion: PORTABLE_BACKUP_VERSION,
+          auditPreset: selectedCloudPresetKey()
+        };
+        validatePortableAuditBackup(backup);
+        const filename = safeFilePart(backup.sessionName) + "_" + backup.auditPreset + "_full_audit_" + dateStamp() + ".json";
+        downloadBlob(JSON.stringify(backup), filename, "application/json");
+        backupDownloadStatus.textContent = "Backup download started. Keep the file somewhere you can access from another device.";
+        backupDownloadStatus.className = "status success";
+      } catch (error) {
+        backupDownloadStatus.textContent = "Could not download the backup. " + error.message;
+        backupDownloadStatus.className = "status error";
+      }
+    }
+
     function recoveryStorageKey(presetKey = selectedCloudPresetKey()) {
       return auditStorageKey(LOCAL_RECOVERY_KEY_PREFIX, presetKey);
     }
@@ -5515,7 +5608,76 @@
       };
     }
 
+    function validatePortableAuditBackup(data) {
+      if (data.backupFormatVersion !== PORTABLE_BACKUP_VERSION) {
+        throw new Error("This full audit backup uses an unsupported format version.");
+      }
+      if (!Object.hasOwn(CLOUD_PRESETS, data.auditPreset)) {
+        throw new Error("The full audit backup has an unknown audit type.");
+      }
+      if (!Array.isArray(data.entries) || !Array.isArray(data.deletedEntries) ||
+          !Number.isSafeInteger(data.nextSequence) || data.nextSequence < 1 ||
+          !Number.isSafeInteger(data.duplicateBlocks) || data.duplicateBlocks < 0 ||
+          typeof data.editLocked !== "boolean" || typeof data.finalExportSignature !== "string" ||
+          typeof data.sessionName !== "string" || typeof data.employeeInitials !== "string" ||
+          typeof data.exportedAt !== "string" || !Number.isFinite(Date.parse(data.exportedAt))) {
+        throw new Error("The full audit backup is missing valid audit details or entry lists.");
+      }
+
+      const isPhoto = value => value === undefined || value === "" ||
+        (typeof value === "string" && /^data:image\/(?:jpeg|png|webp|gif|bmp|avif|heic|heif);base64,[a-z0-9+/]+={0,2}$/i.test(value));
+      const textFields = ["size", "condition", "status", "initials", "notes", "deleteType"];
+      const dateFields = ["timestamp", "editedAt", "restoredAt", "photoTakenAt", "originalTimestamp", "deletedAt"];
+      for (const row of allImportedEntries(data)) {
+        if (!row || !Number.isSafeInteger(row.sequence) || row.sequence <= 0 ||
+            typeof row.code !== "string" || !isValid(row.code) || row.sequence >= Number.MAX_SAFE_INTEGER ||
+            textFields.some(key => row[key] !== undefined && typeof row[key] !== "string") ||
+            dateFields.some(key => row[key] !== undefined && typeof row[key] !== "string" && !Number.isFinite(row[key])) ||
+            !isPhoto(row.photoDataUrl) || !isPhoto(row.photoThumbDataUrl) || !isPhoto(row.unitPhoto)) {
+          throw new Error("The full audit backup contains an invalid entry or photo.");
+        }
+      }
+
+      const master = data.occupiedMaster;
+      if (!master || typeof master.fileName !== "string" || typeof master.importedAt !== "string" ||
+          !Array.isArray(master.codes) || !Array.isArray(master.items) || !Array.isArray(master.rawRows) ||
+          !master.rawRows.every(row => Array.isArray(row) &&
+            row.every(cell => cell == null || ["string", "number", "boolean"].includes(typeof cell) || cell instanceof Date))) {
+        throw new Error("The full audit backup is missing a valid uploaded inventory list.");
+      }
+      const codes = new Set(master.codes);
+      const itemCodes = new Set();
+      for (const item of master.items) {
+        if (!item || typeof item.code !== "string" || !isUploadedInventoryCode(item.code) ||
+            typeof item.type !== "string" || typeof item.rawType !== "string" ||
+            !codes.has(item.code) || itemCodes.has(item.code)) {
+          throw new Error("The full audit backup has an invalid uploaded inventory item.");
+        }
+        itemCodes.add(item.code);
+      }
+      if (itemCodes.size !== master.codes.length) {
+        throw new Error("The uploaded inventory codes and items in the backup do not match.");
+      }
+    }
+
     function dataFromJsonBackup(data) {
+      if (data?.backupType === PORTABLE_BACKUP_TYPE) {
+        validatePortableAuditBackup(data);
+        return {
+          backupType: PORTABLE_BACKUP_TYPE,
+          auditPreset: data.auditPreset,
+          exportedAt: data.exportedAt,
+          sessionName: data.sessionName,
+          employeeInitials: data.employeeInitials,
+          nextSequence: data.nextSequence,
+          duplicateBlocks: data.duplicateBlocks,
+          editLocked: data.editLocked,
+          finalExportSignature: data.finalExportSignature,
+          occupiedMaster: cleanOccupiedMaster(data.occupiedMaster),
+          ...normalizeImportRows(data.entries, data.deletedEntries)
+        };
+      }
+
       if (data.transferType === "monthlyOccupiedSetup") {
         const items = data.occupiedMaster && Array.isArray(data.occupiedMaster.items) ? data.occupiedMaster.items : [];
         const codes = data.occupiedMaster && Array.isArray(data.occupiedMaster.codes) ? data.occupiedMaster.codes : [];
@@ -5784,6 +5946,7 @@
         return expectedItem && expectedItem.type && !sizesMatch(item.size, expectedItem.type);
       }).map(item => ({
         code: item.code,
+        sequence: item.sequence,
         enteredSize: item.size || "",
         expectedSize: (itemByCode.get(item.code) || {}).type || ""
       })).sort((a, b) => a.code.localeCompare(b.code));
@@ -6092,6 +6255,10 @@
         return;
       }
       activeCloudPresetKey = nextPresetKey;
+      auditDiscrepancySearch.value = "";
+      auditDiscrepancyFilter.value = "all";
+      auditDiscrepancyPage = 0;
+      setDiscrepancyActionStatus();
       resetOcrCrop();
       resetEntryActionPanels();
       loadAuditForPreset(activeCloudPresetKey);
@@ -6652,46 +6819,193 @@
 
     function renderOccupiedAudit() {
       const comparison = occupiedComparison();
+      latestAuditComparison = comparison;
+      auditDiscrepancyRows = null;
       occupiedExpectedCount.textContent = comparison.expected.length;
       occupiedFoundCount.textContent = comparison.foundExpected.length;
       occupiedMissingCount.textContent = comparison.missingExpected.length;
       occupiedExtraCount.textContent = comparison.extraFound.length;
       clearOccupiedListBtn.disabled = !occupiedMaster.codes.length;
+      auditDiscrepancyReview.hidden = !occupiedMaster.codes.length;
+      occupiedMatchedSample.hidden = !comparison.foundExpected.length;
+
       if (!occupiedMaster.codes.length) {
         occupiedAuditText.textContent = "NO LIST UPLOADED";
         occupiedStatus.textContent = "";
         occupiedStatus.className = "status info";
-        occupiedComparisonList.innerHTML = "";
+        occupiedComparisonList.replaceChildren();
+        setDiscrepancyActionStatus();
         return;
       }
+
       occupiedAuditText.textContent = occupiedMaster.fileName + " - " + comparison.expected.length + " EXPECTED";
       occupiedStatus.textContent = "LOADED " + comparison.expected.length + " EXPECTED CONTAINERS. FOUND " + comparison.foundExpected.length + " IN THE WAREHOUSE. SCANNED BUT NOT ON INVENTORY: " + comparison.extraFound.length + ". SIZE MISMATCHES: " + comparison.sizeMismatches.length + ".";
       occupiedStatus.className = comparison.missingExpected.length || comparison.extraFound.length || comparison.sizeMismatches.length ? "status warning" : "status success";
-      occupiedComparisonList.innerHTML = "";
-      [["SCANNED UNIT MATCH INVENTORY", comparison.foundExpected], ["ON INVENTORY NOT SCANNED", comparison.missingExpected], ["SCANNED BUT NOT ON INVENTORY", comparison.extraFound]].forEach(([title, codes]) => {
-        const group = document.createElement("div");
-        group.className = "audit-group";
-        const heading = document.createElement("h3");
-        heading.textContent = title + " (" + codes.length + ")";
-        const sample = document.createElement("div");
-        sample.className = "audit-sample";
-        sample.textContent = sampleCodes(codes, comparison);
-        group.appendChild(heading);
-        group.appendChild(sample);
-        occupiedComparisonList.appendChild(group);
-      });
-      const mismatchGroup = document.createElement("div");
-      mismatchGroup.className = "audit-group";
-      const mismatchHeading = document.createElement("h3");
-      mismatchHeading.textContent = "SIZE MISMATCHES (" + comparison.sizeMismatches.length + ")";
-      const mismatchSample = document.createElement("div");
-      mismatchSample.className = "audit-sample";
-      mismatchSample.textContent = comparison.sizeMismatches.length
-        ? comparison.sizeMismatches.slice(0, 10).map(item => item.code + " EXPECTED " + item.expectedSize + ", ENTERED " + item.enteredSize).join(", ") + (comparison.sizeMismatches.length > 10 ? " ..." : "")
-        : "NONE";
-      mismatchGroup.appendChild(mismatchHeading);
-      mismatchGroup.appendChild(mismatchSample);
-      occupiedComparisonList.appendChild(mismatchGroup);
+      occupiedMatchedSampleText.textContent = sampleCodes(comparison.foundExpected, comparison);
+      renderAuditDiscrepancies();
+    }
+
+    function buildAuditDiscrepancyRows(comparison) {
+      const activeByCode = new Map(entries.map(entry => [entry.code, entry]));
+      const deletedByCode = new Map(deletedEntries.map(entry => [entry.code, entry]));
+      return [
+        ...comparison.missingExpected.map(code => {
+          const expectedSize = comparison.itemByCode.get(code)?.type;
+          return {
+            code,
+            kind: "missing",
+            detail: "Missing container" + (expectedSize ? " · Expected " + expectedSize : ""),
+            deletedSequence: deletedByCode.get(code)?.sequence
+          };
+        }),
+        ...comparison.extraFound.map(code => {
+          const entry = activeByCode.get(code);
+          return { code, kind: "extra", detail: "Extra scan · Recorded " + entry.size, sequence: entry.sequence };
+        }),
+        ...comparison.sizeMismatches.map(({ code, sequence, expectedSize, enteredSize }) => ({
+          code,
+          kind: "size",
+          detail: "Size mismatch · Expected " + expectedSize + " · Recorded " + enteredSize,
+          sequence
+        }))
+      ];
+    }
+
+    function setDiscrepancyActionStatus(message = "") {
+      auditDiscrepancyActionStatus.textContent = message;
+      auditDiscrepancyActionStatus.hidden = !message;
+    }
+
+    function canEditAuditDiscrepancies() {
+      return auditStorageReady && !editLocked && !staleAuditPresets.has(activeCloudPresetKey);
+    }
+
+    function renderAuditDiscrepancies() {
+      if (!inventoryAuditDetails.open || auditDiscrepancyReview.hidden || !latestAuditComparison) return;
+      if (!auditDiscrepancyRows) auditDiscrepancyRows = buildAuditDiscrepancyRows(latestAuditComparison);
+
+      const query = normalizeCode(auditDiscrepancySearch.value);
+      const kind = auditDiscrepancyFilter.value;
+      const rows = auditDiscrepancyRows.filter(row => row.code.includes(query) && (kind === "all" || row.kind === kind));
+      const lastPage = Math.max(0, Math.ceil(rows.length / AUDIT_DISCREPANCY_PAGE_SIZE) - 1);
+      auditDiscrepancyPage = Math.min(auditDiscrepancyPage, lastPage);
+      const first = auditDiscrepancyPage * AUDIT_DISCREPANCY_PAGE_SIZE;
+      const visibleRows = rows.slice(first, first + AUDIT_DISCREPANCY_PAGE_SIZE);
+      auditDiscrepancyCount.textContent = rows.length
+        ? "Showing " + (first + 1) + "–" + (first + visibleRows.length) + " of " + rows.length
+        : (query || kind !== "all" ? "No discrepancies match your filters." : "No discrepancies found.");
+      auditDiscrepancyPagination.hidden = !lastPage;
+      auditDiscrepancyPrevious.disabled = !auditDiscrepancyPage;
+      auditDiscrepancyNext.disabled = auditDiscrepancyPage >= lastPage;
+
+      const fragment = document.createDocumentFragment();
+      const canEdit = canEditAuditDiscrepancies();
+      for (const row of visibleRows) {
+        const item = document.createElement("li");
+        item.className = "audit-discrepancy-row";
+        const description = document.createElement("div");
+        const code = document.createElement("strong");
+        code.textContent = row.code;
+        const detail = document.createElement("span");
+        detail.className = "small";
+        detail.textContent = row.detail;
+        description.append(code, detail);
+        item.appendChild(description);
+
+        let action = "";
+        if (row.deletedSequence) action = "View Deleted Entry";
+        else if (row.sequence) action = canEdit ? "Edit Entry" : "View Entry";
+        else if (canEdit) action = "Prepare Entry";
+        if (action) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = action;
+          button.setAttribute("aria-label", action + " for " + row.code);
+          if (row.sequence) button.dataset.discrepancySequence = String(row.sequence);
+          button.addEventListener("click", () => openAuditDiscrepancy(row));
+          item.appendChild(button);
+        }
+        fragment.appendChild(item);
+      }
+      occupiedComparisonList.replaceChildren(fragment);
+    }
+
+    function showDiscrepancyEntry(sequence, deleted = false) {
+      const details = deleted ? deletedEntriesDetails : activeEntriesDetails;
+      details.open = true;
+      if (deleted && deletedEntriesDirty) renderDeletedEntries();
+      if (!deleted && activeEntriesDirty) renderActiveEntries();
+      const code = (deleted ? deletedList : list).querySelector('[data-audit-entry-sequence="' + sequence + '"] .code');
+      if (code) {
+        code.tabIndex = -1;
+        code.focus();
+      } else {
+        details.querySelector("summary")?.focus();
+      }
+    }
+
+    function prepareMissingDiscrepancyEntry(row) {
+      if (pendingOcrPicker || ocrPhotoRequest || ocrCropState || ocrScanRunning || storedOcrDraft) {
+        setDiscrepancyActionStatus("Finish or discard the unfinished scan before preparing another entry.");
+        return;
+      }
+
+      const draftCode = normalizeCode(input.value);
+      if ((draftCode && draftCode !== row.code) || (!draftCode && notesInput.value.trim())) {
+        setDiscrepancyActionStatus("Finish or clear the current entry draft before preparing " + row.code + ".");
+        return;
+      }
+
+      setContainerInputValue(row.code);
+      containerEntryDetails.open = true;
+      input.focus();
+      setStatus("Ready to enter " + row.code + ". Confirm the details, then press Enter to save.", "info");
+    }
+
+    function openAuditDiscrepancy(row) {
+      setDiscrepancyActionStatus();
+      if (row.deletedSequence) {
+        showDiscrepancyEntry(row.deletedSequence, true);
+        return;
+      }
+      if (!canEditAuditDiscrepancies()) {
+        if (row.sequence) showDiscrepancyEntry(row.sequence);
+        else setDiscrepancyActionStatus("This audit needs to be reopened before you can prepare the entry.");
+        return;
+      }
+      if (auditWritePending || ocrSavingEntry) {
+        setDiscrepancyActionStatus("Wait for the current save to finish, then try again.");
+        return;
+      }
+      if (editingSequence !== null) {
+        if (row.sequence === editingSequence) editCode.focus();
+        else setDiscrepancyActionStatus("Save or cancel the current edit before opening another entry.");
+        return;
+      }
+      if (pendingDeleteSequence !== null) {
+        setDiscrepancyActionStatus("Confirm or cancel the pending deletion before opening another entry.");
+        return;
+      }
+
+      if (row.sequence) {
+        startEdit(row.sequence);
+        if (editingSequence === row.sequence) discrepancyEditSequence = row.sequence;
+      } else {
+        prepareMissingDiscrepancyEntry(row);
+      }
+    }
+
+    function resetAuditDiscrepancyPage() {
+      auditDiscrepancyPage = 0;
+      setDiscrepancyActionStatus();
+      renderAuditDiscrepancies();
+    }
+
+    function changeAuditDiscrepancyPage(step, trigger, fallback) {
+      auditDiscrepancyPage = Math.max(0, auditDiscrepancyPage + step);
+      setDiscrepancyActionStatus();
+      renderAuditDiscrepancies();
+      if (trigger.disabled) fallback.focus();
     }
 
     function loadTransferOccupiedMaster(source) {
@@ -6735,21 +7049,23 @@
     }
 
     async function applyImportedData(data, options = {}) {
-      if (!ensureCurrentAudit()) return false;
-      if (invalidImportedEntries(data).length || duplicateCodes(allImportedEntries(data)).length || duplicateEntrySequences(data).length) {
+      const presetKey = selectedCloudPresetKey();
+      if (!ensureCurrentAudit(presetKey)) return false;
+      if (data.backupType === PORTABLE_BACKUP_TYPE && data.auditPreset !== presetKey) {
+        setStatus("Select the audit type shown in the backup preview before restoring it.", "error");
+        return false;
+      }
+      if (invalidImportedEntries(data).length || duplicateImportedCodes(data).length || duplicateEntrySequences(data).length) {
         setStatus("The backup has invalid or duplicate entries. The current audit was kept.", "error");
         return false;
       }
-      if (!options.skipRecoverySnapshot && !await saveRecoverySnapshot("BEFORE AUDIT REPLACEMENT")) return false;
+      if (!options.skipRecoverySnapshot && !await saveRecoverySnapshot("BEFORE AUDIT REPLACEMENT", presetKey)) return false;
+      if (presetKey !== selectedCloudPresetKey()) return false;
       const snapshot = captureAuditState();
       entries = data.entries || [];
       deletedEntries = data.deletedEntries || [];
 
-      const highest = Math.max(
-        0,
-        ...entries.map(item => Number(item.sequence) || 0),
-        ...deletedEntries.map(item => Number(item.sequence) || 0)
-      );
+      const highest = highestImportedSequence(data);
 
       nextSequence = Math.max(Number(data.nextSequence) || 1, highest + 1);
       duplicateBlocks = Number(data.duplicateBlocks) || 0;
@@ -6763,7 +7079,7 @@
         occupiedMaster = cleanOccupiedMaster(data.occupiedMaster);
       }
 
-      const saveOk = await saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: Boolean(data.occupiedMaster) });
+      const saveOk = await saveEntries(presetKey, { includeOccupiedMaster: Boolean(data.occupiedMaster) });
       if (!saveOk) restoreAuditState(snapshot);
       else resetEntryActionPanels();
       render();
@@ -6800,6 +7116,10 @@
       return [...duplicates].sort((left, right) => left - right);
     }
 
+    function duplicateImportedCodes(data) {
+      return duplicateCodes(data.backupType === PORTABLE_BACKUP_TYPE ? data.entries : allImportedEntries(data));
+    }
+
     function importedCurrentDuplicates(data) {
       const currentCodes = new Set([...entries, ...deletedEntries].map(item => item.code).filter(Boolean));
       return [...new Set(allImportedEntries(data).map(item => item.code).filter(code => currentCodes.has(code)))].sort();
@@ -6826,10 +7146,21 @@
       }
 
       const invalid = invalidImportedEntries(data);
-      const internalDuplicates = duplicateCodes(allImportedEntries(data));
+      const internalDuplicates = duplicateImportedCodes(data);
       const sequenceDuplicates = duplicateEntrySequences(data);
       const currentDuplicates = importedCurrentDuplicates(data);
       const warnings = [];
+      const isPortable = data.backupType === PORTABLE_BACKUP_TYPE;
+      const wrongAudit = isPortable && data.auditPreset !== selectedCloudPresetKey();
+
+      if (isPortable) {
+        const label = CLOUD_PRESETS[data.auditPreset].label;
+        const photos = allImportedEntries(data).filter(item => item.photoDataUrl || item.photoThumbDataUrl).length;
+        warnings.push({ type: "success", text: label + " backup from " + formatLocalTime(data.exportedAt) + ". " +
+          photos + " entries with photos. " + data.occupiedMaster.codes.length + " expected containers in the uploaded list." });
+        if (data.editLocked) warnings.push({ type: "warning", text: "This backup was locked after final export. It will restore with editing locked." });
+        if (wrongAudit) warnings.push({ type: "error", text: "Select " + label + " and preview the file again before restoring it." });
+      }
 
       if (invalid.length) {
         warnings.push({ type: "error", text: invalid.length + " row(s) have missing or invalid container numbers. Fix the file before importing." });
@@ -6859,7 +7190,7 @@
         deletedCount: (data.deletedEntries || []).length,
         highestSequence: highestImportedSequence(data),
         warnings,
-        canApply: invalid.length === 0 && internalDuplicates.length === 0 && sequenceDuplicates.length === 0
+        canApply: !wrongAudit && invalid.length === 0 && internalDuplicates.length === 0 && sequenceDuplicates.length === 0
       };
     }
 
@@ -6895,7 +7226,9 @@
 
     function renderImportPreview() {
       const hasFile = Boolean(backupFileInput.files?.length);
-      importBackupBtn.disabled = editLocked || !auditStorageReady || !hasFile;
+      const cannotWrite = !auditStorageReady || staleAuditPresets.has(selectedCloudPresetKey());
+      downloadFullAuditBackupBtn.disabled = cannotWrite;
+      importBackupBtn.disabled = editLocked || cannotWrite || !hasFile;
       clearFileBtn.disabled = !hasFile && !pendingImport;
       if (!pendingImport) {
         importPreviewPanel.hidden = true;
@@ -6914,7 +7247,10 @@
       previewDeletedCount.textContent = pendingImport.deletedCount;
       previewHighestSequence.textContent = pendingImport.highestSequence;
       previewWarningCount.textContent = pendingImport.warnings.filter(item => item.type !== "success").length;
-      applyImportBtn.disabled = editLocked || !auditStorageReady || !pendingImport.canApply;
+      const isPortable = pendingImport.data.backupType === PORTABLE_BACKUP_TYPE;
+      applyImportBtn.textContent = isPortable ? "Restore Full Audit" : "Apply Import";
+      applyImportBtn.disabled = editLocked || cannotWrite || !pendingImport.canApply ||
+        pendingImport.presetKey !== selectedCloudPresetKey();
 
       importWarningList.innerHTML = "";
       pendingImport.warnings.forEach(item => {
@@ -7002,7 +7338,9 @@
 
       const replacingActive = entries.length;
       const replacingDeleted = deletedEntries.length;
-      const message = "This will replace " + replacingActive + " active and " + replacingDeleted + " deleted entries with " + pendingImport.activeCount + " active and " + pendingImport.deletedCount + " deleted entries. Continue?";
+      const isPortable = pendingImport.data.backupType === PORTABLE_BACKUP_TYPE;
+      const message = "This will replace " + replacingActive + " active and " + replacingDeleted + " deleted entries with " + pendingImport.activeCount + " active and " + pendingImport.deletedCount + " deleted entries." +
+        (isPortable ? " The uploaded inventory list for " + CLOUD_PRESETS[pendingImport.data.auditPreset].label + " will also be replaced. A device recovery copy will be saved first." : "") + " Continue?";
       const ok = confirm(message);
       if (!ok) return;
 
@@ -7011,7 +7349,8 @@
       pendingImport = null;
       backupFileInput.value = "";
       renderImportPreview();
-      setStatus("Import applied successfully. Active: " + entries.length + ", Deleted: " + deletedEntries.length + ".", "success");
+      setStatus((isPortable ? "Full audit restored on this device." : "Import applied successfully.") +
+        " Active: " + entries.length + ", Deleted: " + deletedEntries.length + ".", "success");
       input.focus();
     }
 
@@ -7152,6 +7491,7 @@
         const inventoryTag = inventoryMatchTagText(item.code);
         const row = document.createElement("div");
         row.className = "row" + (conditionClass(item.condition) ? " " + conditionClass(item.condition) : "");
+        row.dataset.auditEntrySequence = String(item.sequence);
 
         const num = document.createElement("div");
         num.className = "num";
@@ -7254,6 +7594,7 @@
       deletedEntries.slice().reverse().forEach(item => {
         const row = document.createElement("div");
         row.className = "row";
+        row.dataset.auditEntrySequence = String(item.sequence);
 
         const num = document.createElement("div");
         num.className = "num";
@@ -7408,7 +7749,7 @@
     function setImportPanelOpen(open) {
       importPanel.hidden = !open;
       toggleImportPanelBtn.setAttribute("aria-expanded", String(open));
-      toggleImportPanelBtn.textContent = open ? "Close Backup Import" : "Open Backup Import";
+      toggleImportPanelBtn.textContent = open ? "Close Audit Backups" : "Open Audit Backups";
     }
 
     function toggleEntryMode() {
@@ -7483,6 +7824,11 @@
     });
 
     cloudPresetSelect.addEventListener("change", switchCloudPreset);
+    auditDiscrepancySearch.addEventListener("input", resetAuditDiscrepancyPage);
+    auditDiscrepancyFilter.addEventListener("change", resetAuditDiscrepancyPage);
+    auditDiscrepancyPrevious.addEventListener("click", () => changeAuditDiscrepancyPage(-1, auditDiscrepancyPrevious, auditDiscrepancyNext));
+    auditDiscrepancyNext.addEventListener("click", () => changeAuditDiscrepancyPage(1, auditDiscrepancyNext, auditDiscrepancyPrevious));
+    inventoryAuditDetails.addEventListener("toggle", renderAuditDiscrepancies);
     cloudHistorySelect.addEventListener("change", () => {
       loadCloudHistoryBtn.disabled = cloudActionInProgress || !cloudHistorySelect.value;
     });
@@ -7624,6 +7970,7 @@
     entryModeBtn.addEventListener("click", toggleEntryMode);
     toggleImportPanelBtn.addEventListener("click", () => setImportPanelOpen(importPanel.hidden));
     importBackupBtn.addEventListener("click", importBackup);
+    downloadFullAuditBackupBtn.addEventListener("click", downloadFullAuditBackup);
     backupFileInput.addEventListener("change", importBackup);
     chooseOccupiedFileBtn.addEventListener("click", () => occupiedFileInput.click());
     occupiedFileInput.addEventListener("change", () => importOccupiedList(occupiedFileInput.files && occupiedFileInput.files[0]));

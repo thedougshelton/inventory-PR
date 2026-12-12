@@ -1,4 +1,4 @@
-const CACHE_NAME = "packrat-inventory-v5-runtime-72";
+const CACHE_NAME = "packrat-inventory-v5-runtime-73";
 const APP_PATHS = [
   "./",
   "./index.html",
