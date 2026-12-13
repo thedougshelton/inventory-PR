@@ -1249,7 +1249,7 @@
     #listOptions button { flex: 1 1 160px; white-space: normal; }
     #reportUpdatedText { margin: 0 0 8px; }
     #completionTitle > span { color: var(--success); }
-    #completionPanel #auditFinalExportHelp, #finishBackupHelp { margin-top: 0; }
+    #completionPanel #auditFinalExportHelp, #finishClearDetails .confirm-panel { margin-top: 0; }
     #inventoryAuditDetails .collapsible-section { margin-top: 10px; }
     #inventoryAuditDetails .collapsible-section > summary { background: var(--soft); }
     .entry-browser { margin: 10px 0; }
@@ -1526,7 +1526,14 @@
     }
     #finishClearHint { display: block; margin-top: 3px; font-size: 14px; font-weight: 400; text-transform: none; }
     #finishResult { margin: 0 14px 14px; }
-    #finishClearLocked[hidden], #finishResult[hidden] { display: none; }
+    #finishClearLocked[hidden], #finishResult[hidden], #finishHereBtn[hidden] { display: none; }
+    #finishHereBtn {
+      margin: 0 14px 14px;
+      width: calc(100% - 28px);
+      color: var(--info);
+      border-color: currentColor;
+      white-space: normal;
+    }
     #finishClearDetails .confirm-panel p { color: var(--danger); text-transform: none; }
     #finishClearDetails button { white-space: normal; }
     #entryUnlockBtn { margin: 0 0 14px; }
@@ -2253,7 +2260,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v109</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v111</span>
       </div>
     </header>
 
@@ -2914,7 +2921,7 @@
             <p class="guide-copy" id="lockedHelp"></p>
             <div class="audit-download-actions">
               <button id="finishCloudBtn" type="button" aria-controls="auditDocumentDetails">Go to Save Audit</button>
-              <button id="finishDownloadBtn" type="button" aria-describedby="lockedHelp">Download Locked Backup</button>
+              <button id="finishDownloadBtn" type="button" aria-describedby="lockedHelp">Download Locked Backup (Optional)</button>
             </div>
             <div id="lockedBackupStatus" class="status info" role="status" hidden></div>
           </div>
@@ -2931,20 +2938,16 @@
           <path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v3"/>
         </svg>
       </button>
+      <button id="finishHereBtn" type="button" hidden aria-controls="completionPanel" aria-describedby="finishClearHint">Open Export &amp; Lock in Computer View</button>
       <details class="collapsible-section finish-clear" id="finishClearDetails" hidden>
         <summary class="section-toggle"><span>Clear Completed Audit <small>(If Needed)</small></span></summary>
         <div class="section-body">
-          <p class="guide-copy" id="finishBackupHelp">Check your Excel report. In Export &amp; Lock, select Download Locked Backup. Then verify that JSON file here. Verification leaves your entries unchanged.</p>
-          <div class="audit-download-actions">
-            <button id="finishVerifyBtn" type="button" aria-describedby="finishBackupHelp">Verify Backup File</button>
-            <input type="file" id="finishVerifyFile" accept=".json,application/json" aria-label="Select the locked audit backup" hidden />
-          </div>
           <div id="finishFeedback" class="status" role="status" hidden></div>
           <div class="confirm-panel">
-            <p>
-              Clearing removes active and deleted entries and their photos from this device. The uploaded list stays.
+            <p id="finishClearHelp">
+              The app saves a recovery copy on this device before clearing active and deleted entries and their photos. Your SiteLink list and cloud audit stay unchanged.
             </p>
-            <label id="finishConfirmLabel" for="finishConfirm">After verification, type FINISHED to confirm</label>
+            <label id="finishConfirmLabel" for="finishConfirm">Type FINISHED to clear this device</label>
             <div class="confirm-row">
               <input
                 id="finishConfirm"
@@ -2952,7 +2955,8 @@
                 disabled
                 autocomplete="off"
                 spellcheck="false"
-                aria-describedby="finishFeedback"
+                autocapitalize="characters"
+                aria-describedby="finishClearHelp finishFeedback"
               />
               <button id="finishClearBtn" class="danger-solid" type="button" disabled>Clear Entries on This Device</button>
             </div>
@@ -3043,11 +3047,10 @@
     const startScanningBtn = document.getElementById("startScanningBtn");
     const finishFeedback = document.getElementById("finishFeedback");
     const finishDownloadBtn = document.getElementById("finishDownloadBtn");
-    const finishVerifyBtn = document.getElementById("finishVerifyBtn");
-    const finishVerifyFile = document.getElementById("finishVerifyFile");
     const finishClearDetails = document.getElementById("finishClearDetails");
     const finishResult = document.getElementById("finishResult");
     const finishClearLocked = document.getElementById("finishClearLocked");
+    const finishHereBtn = document.getElementById("finishHereBtn");
     const finishClearHint = document.getElementById("finishClearHint");
     const auditGuide = document.getElementById("auditGuide");
     const guideCollapsedKey = "inventory_pr_guide_collapsed_v1";
@@ -6028,6 +6031,7 @@
     }
 
     async function unlockEditing() {
+      if (finishClearInProgress) return;
       if (guardActiveWork(setAuditExportStatus) || !ensureCurrentAudit(selectedCloudPresetKey(), setAuditExportStatus)) return;
       if (!editLocked) {
         setAuditExportStatus("Editing is already unlocked.", "info");
@@ -6062,86 +6066,58 @@
       if (saveOk && returnFocus) finalExportBtn.focus();
     }
 
-    let finishVerificationAttempt = 0;
-    let verifiedFinishContent = "";
+    let finishClearInProgress = false;
 
     function finishMessage(message, type) {
       setAuditDocumentStatus(message, type, finishFeedback);
     }
 
     function updateFinishControls() {
-      const unavailable = finishClearDetails.hidden || !finishClearDetails.open || exportInProgress;
-      finishVerifyBtn.disabled = unavailable;
-      finishConfirm.disabled = unavailable || !verifiedFinishContent;
+      finishConfirm.disabled = finishClearDetails.hidden || !finishClearDetails.open ||
+        exportInProgress || cloudActionInProgress || finishClearInProgress;
       finishClearBtn.disabled = finishConfirm.disabled || finishConfirm.value.trim().toUpperCase() !== "FINISHED";
+      finishClearBtn.setAttribute("aria-busy", String(finishClearInProgress));
     }
 
-    function resetFinishVerification() {
-      finishVerificationAttempt++;
-      verifiedFinishContent = "";
-      finishVerifyFile.value = "";
+    function resetFinishConfirmation() {
       finishConfirm.value = "";
       finishMessage("", "");
       updateFinishControls();
     }
 
-    // Compare the entire portable file, including full photos and original SiteLink rows.
-    // Only the time of the download changes between copies of the same locked audit.
-    function finishBackupContent(backup) {
-      // Reopening the app can rebuild row objects in a different key order.
-      // Keep array order and all values, including the original SiteLink data.
-      return JSON.stringify({ ...backup, exportedAt: undefined }, (_, value) => {
-        if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-        return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-      });
-    }
-
-    function canVerifyFinishBackup() {
-      return finishClearDetails.open && !finishClearDetails.hidden && editLocked && hasFreshFinalExport() &&
-        !guardActiveWork(finishMessage) && ensureCurrentAudit(selectedCloudPresetKey(), finishMessage);
-    }
-
-    async function verifyFinishBackup(file) {
-      resetFinishVerification();
-      if (!file || !canVerifyFinishBackup()) return;
-      const attempt = finishVerificationAttempt;
-      finishMessage("Checking the backup on this device…", "info");
-      try {
-        const current = finishBackupContent(makePortableAuditBackup());
-        // A downloaded UTF-8 file uses at most three bytes per UTF-16 code unit.
-        if (file.size > (current.length + 64) * 3) throw new Error("Unexpected file size");
-        const raw = await readFileAsText(file);
-        if (attempt !== finishVerificationAttempt || !canVerifyFinishBackup()) return;
-        const data = JSON.parse(raw);
-        validatePortableAuditBackup(data);
-        if (finishBackupContent(data) !== current || current !== finishBackupContent(makePortableAuditBackup())) {
-          finishMessage("This file doesn’t match the locked audit. Download the current backup and verify that file.", "error");
-          return;
-        }
-        verifiedFinishContent = current;
-        updateFinishControls();
-        finishMessage("Backup verified. Type FINISHED below only if you want to clear this device.", "success");
-      } catch {
-        if (attempt === finishVerificationAttempt) {
-          finishMessage("Could not verify this file. Choose the full JSON backup downloaded after locking this audit.", "error");
-        }
+    // Compare stored data directly, without building large JSON strings for photos.
+    function sameRecoveryValue(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+      if (a instanceof Date || b instanceof Date) {
+        return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
       }
+      if (Array.isArray(a) !== Array.isArray(b)) return false;
+      if (Array.isArray(a) && a.length !== b.length) return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length &&
+        keys.every(key => Object.hasOwn(b, key) && sameRecoveryValue(a[key], b[key]));
     }
 
-    function finishBackupStillMatches() {
-      try {
-        if (verifiedFinishContent && canVerifyFinishBackup() &&
-            verifiedFinishContent === finishBackupContent(makePortableAuditBackup())) return true;
-      } catch {
-        // A change that prevents building a valid backup must also prevent clearing.
-      }
-      resetFinishVerification();
-      finishMessage("Verify the full backup for this locked audit before clearing. Your entries were kept.", "warning");
-      return false;
+    async function saveClearRecovery(presetKey) {
+      const reason = "BEFORE FINISHED LIST CLEAR";
+      const revision = (inventoryStorage.getAuditRevision(presetKey) ?? 0) + 1;
+      if (!await saveRecoverySnapshot(reason, presetKey)) return false;
+      // Read the newly committed copy, never a previous manual or automatic save.
+      const saved = inventoryStorage.getRecoveryCopies(presetKey).find(copy =>
+        copy.revision === revision && copy.recoveryReason === reason);
+      if (!saved) return false;
+      const copy = await inventoryStorage.readRecoveryCopy(presetKey, saved.id);
+      if (!copy || copy.recoveryPresetKey !== presetKey || copy.recoveryReason !== reason ||
+          inventoryStorage.getAuditRevision(presetKey) !== revision) return false;
+      const current = buildFullAuditBackup();
+      return Object.keys(current).every(key => key === "exportedAt" || sameRecoveryValue(current[key], copy[key]));
     }
 
     async function clearFinishedList() {
+      if (finishClearInProgress) return;
       if (guardActiveWork(finishMessage) || !ensureCurrentAudit(selectedCloudPresetKey(), finishMessage)) return;
+      if (localRecoveryWorking) return finishMessage("Wait for device recovery to finish before clearing.", "warning");
       if (cloudActionInProgress) return finishMessage("Wait for cloud sync to finish before clearing.", "warning");
       if (!entries.length && !deletedEntries.length) {
         finishMessage("The list is already empty.", "warning");
@@ -6156,46 +6132,59 @@
         return;
       }
 
-      if (!finishBackupStillMatches()) return;
       if (finishConfirm.value.trim().toUpperCase() !== "FINISHED") {
         finishMessage("Type FINISHED to confirm that you want to clear this audit.", "error");
         finishConfirm.focus();
         return;
       }
 
-      const ok = confirm("Have you checked your downloaded Excel report and full JSON backup?\n\nClear " +
-        entries.length + " active and " + deletedEntries.length + " deleted entries, including " + auditPhotoCount() +
-        " photos, from " + cloudSettings().label + " on this device? A recovery copy will be saved first. The uploaded list stays.");
+      const ok = confirm("Clear " + entries.length + " active and " + deletedEntries.length +
+        " deleted entries, including " + auditPhotoCount() + " photos, from " + cloudSettings().label +
+        " on this device?\n\nThe app will save a recovery copy first. Your SiteLink list and cloud audit stay unchanged.");
       if (!ok) {
-        resetFinishVerification();
+        resetFinishConfirmation();
         return finishMessage("Clear canceled. Your entries were kept.", "info");
       }
       const keepDraft = hasLocalEntryDraft();
       if (keepDraft) {
-        if (!confirm("Carry the unfinished entry or scan into the next audit on this device? The locked report and backup exclude drafts.\n\nChoose OK to keep this draft for the next audit. Choose Cancel to leave the current audit intact.")) {
-          resetFinishVerification();
+        if (!confirm("Carry the unfinished entry or scan into the next audit on this device? The Excel report and recovery copy exclude drafts.\n\nChoose OK to keep this draft for the next audit. Choose Cancel to leave the current audit intact.")) {
+          resetFinishConfirmation();
           return finishMessage("Nothing was cleared. Choose Unlock Editing to review the unfinished draft in Container Entry.", "info");
         }
         if (!saveEntryFormState(activeCloudPresetKey)) {
-          resetFinishVerification();
+          resetFinishConfirmation();
           return finishMessage("Could not save the draft. Nothing was cleared. Check storage before continuing.", "warning");
         }
       }
-      const attempt = finishVerificationAttempt;
-      if (!await saveRecoverySnapshot("BEFORE FINISHED LIST CLEAR")) {
-        resetFinishVerification();
-        return finishMessage("Could not save a recovery copy. Your entries were kept.", "error");
+      const presetKey = activeCloudPresetKey;
+      finishClearInProgress = true;
+      updateFinishControls();
+      finishMessage("Saving a recovery copy on this device…", "info");
+      try {
+        const ready = await saveClearRecovery(presetKey).catch(() => false);
+        if (!ready || presetKey !== activeCloudPresetKey || presetKey !== selectedCloudPresetKey() ||
+            !finishClearDetails.open || finishClearDetails.hidden || !editLocked || !hasFreshFinalExport() ||
+            finishConfirm.value.trim().toUpperCase() !== "FINISHED" || cloudActionInProgress || localRecoveryWorking ||
+            guardActiveWork(finishMessage) || !ensureCurrentAudit(presetKey, finishMessage)) {
+          resetFinishConfirmation();
+          return finishMessage("Could not confirm the recovery copy for this audit. Your entries were kept.", "error");
+        }
+        await commitFinishedClear(keepDraft);
+      } finally {
+        finishClearInProgress = false;
+        updateFinishControls();
+        renderRecoveryStatus();
       }
-      if (attempt !== finishVerificationAttempt || cloudActionInProgress || !finishBackupStillMatches() ||
-          finishConfirm.value.trim().toUpperCase() !== "FINISHED") return;
+    }
 
+    async function commitFinishedClear(keepDraft) {
       const snapshot = captureAuditState();
       chosenRecoveryId = "";
       entries = [];
       deletedEntries = [];
       duplicateBlocks = 0;
       nextSequence = 1;
-      resetFinishVerification();
+      resetFinishConfirmation();
       finalExportSignature = "";
       editLocked = false;
       const saveOk = await saveEntries(activeCloudPresetKey, { replaceAudit: true });
@@ -6960,7 +6949,7 @@
 
     async function exportXlsx(finalLock) {
       if (guardActiveWork(setAuditExportStatus)) return;
-      if (cloudActionInProgress || localRecoveryWorking) {
+      if (cloudActionInProgress || localRecoveryWorking || finishClearInProgress) {
         setAuditExportStatus("Wait for cloud sync or recovery to finish first.", "warning");
         return;
       }
@@ -7075,7 +7064,7 @@
 
     function buildFullAuditBackup() {
       return {
-        // Keep the original identifier so existing locked backups still verify.
+        // Preserve the original file identifier for compatibility with older backups.
         appName: "Pack Rat Tampa Inventory Entry - Doug Shelton Vol 1",
         appVersion: 5,
         exportedAt: new Date().toISOString(),
@@ -7212,7 +7201,7 @@
     }
 
     async function saveRecoveryCopyNow() {
-      if (localRecoveryWorking) return;
+      if (localRecoveryWorking || finishClearInProgress) return;
       localRecoveryWorking = true;
       const presetKey = selectedCloudPresetKey();
       let saved = false;
@@ -8137,7 +8126,7 @@
     function switchCloudPreset() {
       const nextPresetKey = selectedCloudPresetKey();
       cloudPresetSelect.value = activeCloudPresetKey;
-      if (nextPresetKey === activeCloudPresetKey || cloudActionInProgress ||
+      if (nextPresetKey === activeCloudPresetKey || cloudActionInProgress || finishClearInProgress ||
           !ensureCurrentAudit(nextPresetKey, message => showWorkNotice(message, "warning"))) return;
       if (guardActiveWork()) return;
       if (hasUnstoredScanChanges() || editingSequence !== null || pendingDeleteSequence !== null) {
@@ -8164,7 +8153,7 @@
       setAuditExportStatus("");
       setAuditDocumentStatus("", "", backupDownloadStatus);
       finishClearDetails.open = false;
-      resetFinishVerification();
+      resetFinishConfirmation();
       setStatus("Ready for container entry.", "info");
       auditDiscrepancySearch.value = "";
       auditDiscrepancyFilter.value = "all";
@@ -8279,6 +8268,7 @@
       phoneViewBtn.setAttribute("aria-pressed", String(phoneView));
       switchDeviceLabel.textContent = phoneView ? "Use computer view" : "Use phone view";
       computerViewBtn.disabled = phoneViewBtn.disabled = switchDeviceBtn.disabled = cloudActionInProgress || exportInProgress;
+      finishHereBtn.disabled = cloudActionInProgress || exportInProgress;
 
       document.getElementById("computerStep").hidden = !phoneView || editLocked || hasList;
       document.getElementById("phoneSteps").hidden = phoneView || editLocked;
@@ -8615,6 +8605,10 @@
     }
 
     function cloudWorkReady(showStatus) {
+      if (finishClearInProgress) {
+        showStatus("Wait for this device to finish clearing the audit.", "warning");
+        return false;
+      }
       return ensureCurrentAudit(selectedCloudPresetKey(), showStatus) && !guardActiveWork(showStatus);
     }
 
@@ -9378,7 +9372,7 @@
       else {
         resetEntryActionPanels();
         setAuditExportStatus("");
-        resetFinishVerification();
+        resetFinishConfirmation();
       }
       render();
       return saveOk;
@@ -10255,8 +10249,8 @@
         title = "Editing is locked";
         destination = "completionPanel";
         message = unsaved
-          ? "Check the Excel report and keep a full backup. " + (offline ? "Reconnect to save the locked audit to the cloud." : "Save the locked audit to the cloud.")
-          : "Your locked audit is saved to the cloud. Keep your Excel report and full backup.";
+          ? "Check your Excel report. Clearing this device leaves the cloud audit unchanged."
+          : "Your locked audit is saved to the cloud. Check your Excel report.";
         action = "Open Export & Lock";
       } else if (scanDraft || manualDraft) {
         step = 2;
@@ -10349,9 +10343,9 @@
       reportExportBtn.textContent = editLocked ? "Open Export & Lock" :
         phoneView ? "Go to Save Scans" : "Continue to Export & Lock";
       document.getElementById("lockedNext").hidden = !editLocked;
-      document.getElementById("lockedHelp").textContent = unsaved
-        ? "Save the locked audit to the cloud, then download a locked backup. Keep this JSON file if you plan to clear this device."
-        : "The locked audit is saved to the cloud. Keep the Excel report and download a locked backup before clearing this device.";
+      document.getElementById("lockedHelp").textContent = hasFreshFinalExport()
+        ? "To clear this device, type FINISHED under Clear Completed Audit below."
+        : "Select Download Excel Again to enable clearing on this device.";
       finishCloudBtn.hidden = !unsaved;
     }
 
@@ -10402,19 +10396,22 @@
       document.getElementById("phoneReportHelp").hidden = !finishOnComputer;
       finalExportBtn.hidden = finishOnComputer;
       finishClearLocked.hidden = mayClear;
+      finishHereBtn.hidden = !finishOnComputer || !hasEntries || cannotWrite;
+      if (mayClear && finishClearDetails.hidden) finishClearDetails.open = true;
       finishClearDetails.hidden = !mayClear;
       if (hasEntries || editLocked) finishResult.hidden = true;
       if (!mayClear) {
         finishClearHint.textContent = cannotWrite ? storageMessage + "."
-          : finishOnComputer ? "Finish the audit on your computer first."
-          : !editLocked ? "Available after Final Export + Lock."
-          : !hasEntries ? "There are no entries to clear."
+          : !hasEntries ? "There are no saved entries to clear on this device."
+          : finishOnComputer ? "To clear this device, export and lock its entries here. You can use Computer view on this device."
+          : !editLocked ? "Select Final Export + Lock on this device, then type FINISHED below."
           : "Select Download Excel Again to enable clearing.";
         finishClearDetails.open = false;
-        resetFinishVerification();
+        resetFinishConfirmation();
       } else updateFinishControls();
       document.getElementById("auditFinalExportHelp").textContent = cannotWrite ? storageMessage + "."
-        : finishOnComputer ? "Use Save Scans to Cloud on your phone. After confirmation, open the same audit on your computer, select Get Scans from Phone, then open Inventory Review → Final Inventory Report."
+        : finishOnComputer && !hasEntries ? "No saved entries on this device yet. Save a scan before exporting."
+        : finishOnComputer ? "To finish on your computer, save your scans to the cloud and wait for confirmation. Then select Get Scans from Phone on your computer. To clear this device, use the shortcut under Clear Completed Audit."
         : !hasEntries ? "After saving on your phone, use Get Scans from Phone in Audit Setup. Review your entries to finish."
         : !editLocked
         ? "Check the Final Inventory Report in Inventory Review first. Final Export + Lock downloads the Excel report and locks editing until you unlock it."
@@ -10855,6 +10852,10 @@
     computerViewBtn.addEventListener("click", () => setDeviceView(false));
     phoneViewBtn.addEventListener("click", () => setDeviceView(true));
     switchDeviceBtn.addEventListener("click", () => setDeviceView(!phoneView));
+    finishHereBtn.addEventListener("click", () => {
+      setDeviceView(false);
+      if (!phoneView) goToCompletion();
+    });
     auditGuide.open = readSmallStorageItem(guideCollapsedKey) !== "true";
     auditGuide.addEventListener("toggle", () => {
       storeListPreference(guideCollapsedKey, auditGuide.open ? "" : "true");
@@ -10889,17 +10890,10 @@
     entryUnlockBtn.addEventListener("click", () => openWorkflowSection(completionPanel, unlockBtn));
     finishCloudBtn.addEventListener("click", goToCloudSync);
     finishDownloadBtn.addEventListener("click", () => {
-      resetFinishVerification();
       if (editLocked) downloadFullAuditBackup(document.getElementById("lockedBackupStatus"));
     });
-    finishVerifyBtn.addEventListener("click", () => {
-      resetFinishVerification();
-      if (canVerifyFinishBackup()) finishVerifyFile.click();
-    });
-    finishVerifyFile.addEventListener("change", () => verifyFinishBackup(finishVerifyFile.files[0]));
-    finishVerifyFile.addEventListener("cancel", resetFinishVerification);
     finishClearDetails.addEventListener("toggle", () => {
-      if (!finishClearDetails.open) resetFinishVerification();
+      if (!finishClearDetails.open) resetFinishConfirmation();
       else updateFinishControls();
     });
     finalExportBtn.addEventListener("click", () => exportXlsx(true));
@@ -11025,7 +11019,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v109 · " + label;
+      offlineBadge.textContent = "v111 · " + label;
       offlineBadge.className = "badge " + state;
     }
 

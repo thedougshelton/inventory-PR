@@ -103,7 +103,8 @@ async function setup(t, device = {}, init) {
     if (["activeEntriesDetails", "deletedEntriesDetails", "summaryDetails", "reportDetails"].includes(key)) await expand("inventoryAuditDetails");
     if (!await id(key).evaluate(node => node.open)) await id(key).locator(":scope > summary").click();
   }
-  const idle = () => page.waitForFunction(() => !auditWritePending && !cloudActionInProgress && !localRecoveryWorking);
+  const idle = () => page.waitForFunction(() =>
+    !auditWritePending && !cloudActionInProgress && !localRecoveryWorking && !finishClearInProgress);
   async function click(key) {
     await id(key).click();
     await idle();
@@ -145,7 +146,7 @@ test("audit reliability: a blank session keeps its locked backup and cloud confi
   await expand("finishClearDetails");
   assert.ok(await id("finalReport").isHidden());
   assert.ok(await id("finishDownloadBtn").isHidden());
-  await verifyLockedBackup(page, id, backup);
+  await checkOptionalBackup(page, backup);
   assert.deepEqual(cloud.calls, ["save"]);
 });
 
@@ -202,16 +203,13 @@ test("audit reliability: committed entries stay saved if draft cleanup fails, in
 });
 
 test("audit reliability: carrying a draft across a finished clear requires an explicit choice", async t => {
-  const { page, id, add, click, download, expand, codes, cloud } = await setup(t);
+  const { page, id, add, click, download, codes, cloud } = await setup(t);
   await add("D37006");
   await id("containerInput").fill("D37007");
   await id("notesInput").fill("Old note");
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked && !exportInProgress);
-  await expand("finishClearDetails");
-  const backup = await download("finishDownloadBtn");
   const clear = async () => {
-    await verifyLockedBackup(page, id, backup);
     await id("finishConfirm").fill("FINISHED");
     await click("finishClearBtn");
   };
@@ -442,7 +440,7 @@ test("the pending count uses the submitted scans and falls back safely without a
   assert.deepEqual(cloud.calls, ["save"]);
 });
 
-test("a locked backup still verifies after reopening with a photo and a deleted entry", async t => {
+test("an optional locked backup matches the reopened audit with a photo and deleted entry", async t => {
   const { page, id, click, expand, add, download, codes, cloud } = await setup(t);
   await add("D31131");
   await add("D31132");
@@ -461,7 +459,7 @@ test("a locked backup still verifies after reopening with a photo and a deleted 
   await page.waitForFunction(() => auditStorageReady);
   await expand("auditDocumentDetails");
   await expand("finishClearDetails");
-  await verifyLockedBackup(page, id, backup);
+  await checkOptionalBackup(page, backup);
   assert.ok(await id("finishConfirm").isEnabled());
   assert.ok(await id("finishClearBtn").isDisabled());
   assert.deepEqual(await codes(), ["D31131"]);
@@ -599,20 +597,17 @@ test("clearing a completed audit starts a fresh handoff while keeping the SiteLi
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked && !exportInProgress);
   await click("saveCloudBtn");
-  await expand("finishClearDetails");
-  const backup = await download("finishDownloadBtn");
   const receipt = () => page.evaluate(() => [transferredListRevision(), localStorage.getItem(listReceiptKey() + "_later")]);
   await page.evaluate(() => localStorage.setItem(listReceiptKey() + "_later", "later"));
   const sent = await receipt();
   assert.ok(sent[0]);
   cloud.cancel = true;
-  await verifyLockedBackup(page, id, backup);
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
   assert.deepEqual(await receipt(), sent);
   assert.deepEqual(await codes(), ["D41234"]);
   cloud.cancel = false;
-  await verifyLockedBackup(page, id, backup);
+  assert.equal(await id("finishConfirm").inputValue(), "");
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
   await page.waitForFunction(() => !editLocked && !auditWritePending);
@@ -734,7 +729,8 @@ test("the offline phone guide favors scanning and review only uploads on a delib
   assert.ok(await id("finalExportBtn").isHidden());
   assert.ok(await id("finishClearLocked").isVisible());
   assert.ok(await id("finishClearLocked").isDisabled());
-  assert.equal(await id("finishClearHint").innerText(), "Finish the audit on your computer first.");
+  assert.match(await id("finishClearHint").innerText(), /Computer view on this device/i);
+  assert.ok(await id("finishHereBtn").isVisible());
   assert.ok(await id("finishClearDetails").isHidden());
   assert.deepEqual(cloud.calls, ["save"]);
   assert.deepEqual(await codes(), ["D22442"]);
@@ -1356,14 +1352,23 @@ test("Big Entry cloud controls report failures even when the entry panel is clos
   assert.deepEqual(await codes(), ["D55555"]);
 });
 
-async function verifyLockedBackup(page, id, buffer) {
-  const [picker] = await Promise.all([page.waitForEvent("filechooser"), id("finishVerifyBtn").click()]);
-  await picker.setFiles({ name: "locked.json", mimeType: "application/json", buffer });
-  await page.waitForFunction(() => !finishConfirm.disabled);
+async function checkOptionalBackup(page, buffer) {
+  const downloaded = JSON.parse(buffer);
+  const current = await page.evaluate(() => makePortableAuditBackup());
+  assert.equal(downloaded.editLocked, true);
+  assert.ok(Number.isFinite(Date.parse(downloaded.exportedAt)));
+  // Only the time of the download may differ from the reopened device audit.
+  assert.deepEqual({ ...downloaded, exportedAt: current.exportedAt }, current);
+  const restored = await page.evaluate(text => readImportFile(
+    new File([text], "locked.json", { type: "application/json" })
+  ), buffer.toString("utf8"));
+  for (const key of ["entries", "deletedEntries", "occupiedMaster", "auditPreset", "editLocked", "finalExportSignature"]) {
+    assert.deepEqual(restored[key], downloaded[key], key);
+  }
 }
 
 test("an uploaded list or a cleared audit cannot overwrite cloud scans in Big Entry Mode", async t => {
-  const { page, id, click, add, cloud, download, expand } = await setup(t);
+  const { page, id, click, add, cloud, download } = await setup(t);
   await id("occupiedFileInput").setInputFiles({
     name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
   });
@@ -1378,8 +1383,6 @@ test("an uploaded list or a cleared audit cannot overwrite cloud scans in Big En
   await page.waitForFunction(() => editLocked && !exportInProgress);
   await click("saveCloudBtn");
   assert.equal(cloud.row.payload.editLocked, true);
-  await expand("finishClearDetails");
-  await verifyLockedBackup(page, id, await download("finishDownloadBtn"));
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
   await page.waitForFunction(() => !editLocked && !auditWritePending);
@@ -1561,7 +1564,8 @@ test("five audit sections keep the final report in Inventory Review and export a
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked && !exportInProgress);
   assert.ok(await id("finishDownloadBtn").isVisible());
-  assert.ok(await id("finishClearBtn").isHidden());
+  assert.ok(await id("finishConfirm").isVisible());
+  assert.ok(await id("finishClearBtn").isDisabled());
   assert.equal(await id("reportExportBtn").textContent(), "Open Export & Lock");
   await id("completionPanel").locator(":scope > summary").click();
   assert.ok(await id("unlockBtn").isHidden());
@@ -1697,7 +1701,7 @@ test("a first-time user can scan without a list, review a saved entry, and safel
   assert.ok(await id("finalExportBtn").isHidden());
   assert.ok(await lockedClear.isVisible());
   assert.ok(await lockedClear.isDisabled());
-  assert.equal(await id("finishClearHint").innerText(), "Available after Final Export + Lock.");
+  assert.match(await id("finishClearHint").innerText(), /no saved entries to clear/i);
   assert.ok(await id("finishClearDetails").isHidden());
   assert.ok(await id("finishClearBtn").isDisabled());
   await expand("containerEntryDetails");
@@ -1720,13 +1724,11 @@ test("a first-time user can scan without a list, review a saved entry, and safel
   await page.waitForFunction(() => editLocked && !exportInProgress);
   assert.ok(await id("finishClearLocked").isHidden());
   assert.ok(await id("finishClearDetails").isVisible());
-  assert.ok(await id("finishClearBtn").isHidden());
+  assert.ok(await id("finishClearBtn").isVisible());
   await click("guideNextBtn");
   assert.equal(await page.evaluate(() => document.activeElement.id), "completionTitle");
-  await expand("finishClearDetails");
   assert.ok(await id("finishClearBtn").isDisabled());
-  assert.ok(await id("finishConfirm").isDisabled());
-  await verifyLockedBackup(page, id, await download("finishDownloadBtn"));
+  assert.ok(await id("finishConfirm").isEnabled());
   await id("reportDetails").locator(":scope > summary").click();
   assert.ok(await id("finalReport").isHidden());
   assert.ok(await id("finishConfirm").isVisible());
@@ -2351,7 +2353,50 @@ test("a 1,500-container audit survives repeated save taps, a backup and a fresh 
   assert.deepEqual(tablet.cloud.calls, []);
 });
 
-test("clear requires the complete locked backup, even after cancellation, reselection or a stale read", async t => {
+test("the phone clear shortcut needs only the Excel export, FINISHED and confirmation, with offline undo", async t => {
+  const { page, id, add, click, expand, download, cloud, codes } = await setup(t,
+    { isMobile: true, hasTouch: true, viewport: { width: 375, height: 812 } });
+  assert.ok(await id("finishHereBtn").isHidden());
+  await add("D44001");
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  const downloads = [];
+  page.on("download", download => downloads.push(download.suggestedFilename()));
+  assert.ok(await id("finishClearLocked").isDisabled());
+  await id("finishHereBtn").tap();
+  assert.equal(await id("computerViewBtn").getAttribute("aria-pressed"), "true");
+  assert.ok(await id("finishHereBtn").isHidden());
+  assert.ok(await id("finalExportBtn").isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement.id), "finalExportBtn");
+  assert.equal(await page.evaluate(() => editLocked), false);
+  assert.deepEqual(await codes(), ["D44001"]);
+  assert.ok((await download("finalExportBtn")).length);
+  await page.waitForFunction(() => editLocked && !auditWritePending);
+  assert.ok(await id("finishClearDetails").evaluate(panel => panel.open));
+  assert.equal(await id("finishClearDetails").locator('input[type="file"]').count(), 0);
+  assert.ok(await id("finishConfirm").isVisible());
+  assert.ok(await id("finishConfirm").isEnabled());
+  assert.ok(await id("finishClearBtn").isDisabled());
+  await id("finishConfirm").fill("FINISH");
+  assert.ok(await id("finishClearBtn").isDisabled());
+  await id("finishConfirm").fill("FINISHED");
+  await click("finishClearBtn");
+  assert.deepEqual(await codes(), []);
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0], /\.xlsx$/i);
+  assert.match(cloud.lastConfirmation, /1 active/i);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), []);
+  await expand("auditDocumentDetails");
+  await expand("auditBackupDetails");
+  await expand("deviceRecoveryDetails");
+  await click("restoreLastChangeBtn");
+  assert.deepEqual(await codes(), ["D44001"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("clearing keeps scans and photos when canceled or when automatic recovery fails or changes", async t => {
   const { page, add, click, id, expand, codes, download, cloud } = await setup(t);
   await id("occupiedFileInput").setInputFiles({
     name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
@@ -2360,98 +2405,109 @@ test("clear requires the complete locked backup, even after cancellation, resele
   await add("D12345");
   await page.evaluate(async () => {
     entries[0].photoDataUrl = document.createElement("canvas").toDataURL();
-    deletedEntries.push({ ...entries[0], sequence: 2, code: "D12346", deletedAt: new Date().toISOString() });
+    deletedEntries.push(normalizeDeleted({ ...entries[0], sequence: 2, code: "D12346", deletedAt: new Date().toISOString() }));
     nextSequence = 3;
     await saveEntries();
   });
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked && !exportInProgress);
-  await expand("finishClearDetails");
-  const backup = await download("finishDownloadBtn");
-  assert.ok(await id("finishConfirm").isDisabled());
-  await page.evaluate(() => {
-    finishConfirm.value = "FINISHED";
-    return clearFinishedList();
-  });
-  assert.deepEqual(await codes(), ["D12345"]);
-  const choose = buffer => id("finishVerifyFile").setInputFiles({ name: "audit.json", mimeType: "application/json", buffer });
-  const invalid = [Buffer.from("{"), Buffer.from("null")];
-  for (const modify of [
-    file => file.auditPreset = file.auditPreset === "tampa" ? "tampa_vacant" : "tampa",
-    file => file.editLocked = false,
-    file => file.finalExportSignature = "",
-    file => file.entries[0].notes = "CHANGED",
-    file => file.deletedEntries = [],
-    file => file.entries[0].photoDataUrl = file.entries[0].photoDataUrl.replace("iVBOR", "aVBOR"),
-    file => file.occupiedMaster.rawRows[0][0] = "CHANGED",
-    file => file.duplicateBlocks++,
-    file => delete file.backupType,
-    file => file.exportedAt = ""
-  ]) {
-    const file = JSON.parse(backup);
-    modify(file);
-    invalid.push(Buffer.from(JSON.stringify(file)));
-  }
-  await verifyLockedBackup(page, id, backup);
+  const state = () => page.evaluate(() => ({ entries, deletedEntries, occupiedMaster, editLocked, nextSequence }));
+  const before = await state();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await id("finishConfirm").fill("FINISHED");
-  for (const buffer of invalid) {
-    await choose(buffer);
-    await page.waitForFunction(() => /could not verify|doesn’t match/i.test(finishFeedback.textContent));
-    assert.ok(await id("finishConfirm").isDisabled());
+  await id("finishClearDetails").locator("summary").click();
+  await page.waitForFunction(() => finishConfirm.disabled && !finishConfirm.value);
+  await expand("finishClearDetails");
+  assert.ok(await id("finishClearBtn").isDisabled());
+  await id("finishConfirm").fill("FINISH");
+  await page.evaluate(() => clearFinishedList());
+  await page.evaluate(async () => {
+    finishConfirm.value = "FINISHED";
+    cloudActionInProgress = true;
+    try { await clearFinishedList(); }
+    finally { cloudActionInProgress = false; }
+  });
+  assert.deepEqual(await state(), before);
+
+  async function attemptClear() {
+    await id("finishConfirm").fill("FINISHED");
+    await click("finishClearBtn");
     assert.equal(await id("finishConfirm").inputValue(), "");
     assert.ok(await id("finishClearBtn").isDisabled());
   }
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await verifyLockedBackup(page, id, backup);
-  await id("finishConfirm").fill("FINISHED");
   cloud.cancel = true;
-  await click("finishClearBtn");
+  await attemptClear();
   assert.match(cloud.lastConfirmation, /1 active and 1 deleted/i);
-  assert.ok(await id("finishConfirm").isDisabled());
-  assert.deepEqual(await codes(), ["D12345"]);
-  await page.evaluate(() => {
-    const read = readFileAsText;
-    readFileAsText = file => {
-      readFileAsText = read;
-      return new Promise(resolve => window.resumeRead = async () => resolve(await read(file)));
-    };
-  });
-  await choose(backup);
-  await page.waitForFunction(() => window.resumeRead);
-  await choose(invalid[0]);
-  await page.waitForFunction(() => /could not verify/i.test(finishFeedback.textContent));
-  await page.evaluate(() => window.resumeRead());
-  assert.ok(await id("finishConfirm").isDisabled());
-  assert.match(await id("finishFeedback").textContent(), /could not verify/i);
-  await verifyLockedBackup(page, id, backup);
-  await id("finishConfirm").fill("FINISHED");
-  await id("finishVerifyFile").dispatchEvent("cancel");
-  assert.ok(await id("finishConfirm").isDisabled());
-  await verifyLockedBackup(page, id, backup);
-  await id("finishClearDetails").locator("summary").click();
-  await page.waitForFunction(() => finishConfirm.disabled);
-  await expand("finishClearDetails");
-  assert.ok(await id("finishConfirm").isDisabled());
-  await verifyLockedBackup(page, id, backup);
-  await id("finishConfirm").fill("FINISHED");
+  assert.deepEqual(await state(), before);
   cloud.cancel = false;
+
+  for (const fault of ["storage", "missing", "preset", "lock", "signature", "notes", "deleted", "photo", "list", "counter"]) {
+    await page.evaluate(fault => {
+      if (fault === "storage") {
+        const save = inventoryStorage.appendRecoveryCopy;
+        inventoryStorage.appendRecoveryCopy = async () => {
+          inventoryStorage.appendRecoveryCopy = save;
+          throw new Error("Device full");
+        };
+        return;
+      }
+      const read = inventoryStorage.readRecoveryCopy;
+      inventoryStorage.readRecoveryCopy = async (...args) => {
+        inventoryStorage.readRecoveryCopy = read;
+        const copy = await read(...args);
+        switch (fault) {
+          case "missing": return null;
+          case "preset": copy.recoveryPresetKey = "other"; break;
+          case "lock": copy.editLocked = false; break;
+          case "signature": copy.finalExportSignature = ""; break;
+          case "notes": copy.entries[0].notes = "CHANGED"; break;
+          case "deleted": copy.deletedEntries = []; break;
+          case "photo": copy.entries[0].photoDataUrl = copy.entries[0].photoDataUrl.replace("iVBOR", "aVBOR"); break;
+          case "list": copy.occupiedMaster.rawRows[0][0] = "CHANGED"; break;
+          case "counter": copy.duplicateBlocks++; break;
+        }
+        return copy;
+      };
+    }, fault);
+    await attemptClear();
+    assert.match(await id("finishFeedback").textContent(), /recovery copy/i, fault);
+    assert.deepEqual(await state(), before, fault);
+  }
+
+  // Storage can also fill after the recovery copy succeeds, during the final commit.
   await page.evaluate(() => {
-    const saveCopy = saveRecoverySnapshot;
-    saveRecoverySnapshot = async () => {
-      saveRecoverySnapshot = saveCopy;
-      return false;
+    const write = inventoryStorage.writeAudit;
+    inventoryStorage.writeAudit = async () => {
+      inventoryStorage.writeAudit = write;
+      throw new Error("Device full");
     };
   });
-  await click("finishClearBtn");
-  assert.match(await id("finishFeedback").textContent(), /could not save a recovery copy/i);
-  assert.deepEqual(await codes(), ["D12345"]);
-  await verifyLockedBackup(page, id, backup);
+  await attemptClear();
+  assert.deepEqual(await state(), before);
+
+  // The audit must still match the copy when the device finishes reading it back.
+  await page.evaluate(() => {
+    const read = inventoryStorage.readRecoveryCopy;
+    inventoryStorage.readRecoveryCopy = async (...args) => {
+      inventoryStorage.readRecoveryCopy = read;
+      const copy = await read(...args);
+      return new Promise(resolve => { window.resumeRead = () => resolve(copy); });
+    };
+  });
   await id("finishConfirm").fill("FINISHED");
-  await page.evaluate(() => { occupiedMaster.rawRows[0][0] = "CHANGED"; });
-  await click("finishClearBtn");
-  assert.ok(await id("finishConfirm").isDisabled());
+  await id("finishClearBtn").click();
+  await page.waitForFunction(() => typeof window.resumeRead === "function");
+  assert.ok(await id("finishClearBtn").isDisabled());
+  await page.evaluate(() => {
+    occupiedMaster.rawRows[0][0] = "CHANGED";
+    window.resumeRead();
+  });
+  await page.waitForFunction(() => !finishClearInProgress);
   assert.deepEqual(await codes(), ["D12345"]);
   assert.equal(await page.evaluate(() => deletedEntries.length), 1);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await state(), before);
   assert.deepEqual(cloud.calls, []);
 });
 
@@ -2467,8 +2523,6 @@ test("the newest pre-clear recovery is offered and portable JSON restores the up
   const backup = await download("downloadFullAuditBackupBtn");
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked);
-  await expand("finishClearDetails");
-  await verifyLockedBackup(page, id, await download("downloadFullAuditBackupBtn"));
   await id("completionPanel").locator(":scope > summary").click();
   assert.ok(await id("finalReport").isHidden());
   assert.ok(await id("finalExportBtn").isHidden());
@@ -2896,7 +2950,7 @@ for (const readable of [true, false]) {
   });
 }
 
-test("a locked ZM audit with no source size still verifies after reopening and transferring", async t => {
+test("a locked ZM audit with no source size round-trips through an optional backup after reopening", async t => {
   const { page, id, expand, add, download } = await setup(t);
   await id("occupiedFileInput").setInputFiles({
     name: "unit-numbers.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number\nZM1234\nD12345\n")
@@ -2914,7 +2968,7 @@ test("a locked ZM audit with no source size still verifies after reopening and t
   await expand("auditDocumentDetails");
   await expand("finishClearDetails");
   assert.deepEqual(await page.evaluate(() => occupiedMaster), original);
-  await verifyLockedBackup(page, id, backup);
+  await checkOptionalBackup(page, backup);
   const copies = await page.evaluate(data => {
     const settings = cloudSettings();
     const row = { sync_key: settings.syncName, updated_at: data.exportedAt,

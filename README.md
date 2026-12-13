@@ -82,15 +82,21 @@ Restoring a full backup file, a device copy or a prior version from **Cloud Save
 
 ## Finishing safely
 
+To clear a completed audit on an iPhone or iPad, exit **Big Entry Mode** and check the selected audit. Clearing affects only that device. Your computer, cloud audit and uploaded SiteLink list stay unchanged.
+
+1. In **Phone view**, tap **Open Export & Lock in Computer View** under **Clear Completed Audit**. If you’re already in **Computer view**, open **Export & Lock**.
+2. Tap **Final Export + Lock** and check the Excel report. **Clear Completed Audit** opens automatically below it.
+3. To remove the entries, type **FINISHED**, tap **Clear Entries on This Device** and confirm. To keep the audit, leave it as it is.
+
+The app saves and checks a recovery copy on this device, even offline. If that check fails, your entries and photos stay in place. If there’s an unfinished entry or scan, the app asks whether to carry it into the next audit. Cancel to keep the current audit intact.
+
+To undo a clear, go to **Audit Setup → Backups & Recovery → Recovery Copies on This Device**, choose **Before Finished List Clear** and restore it. Switch back to **Phone view** before scanning again.
+
+**Download Locked Backup (Optional)** saves a separate JSON file you can keep on another device. The automatic recovery copy lives in this browser and can be lost if the device or its browser data is lost.
+
 Excel exports include photos the browser can open. For older image formats the app creates a JPEG copy for Excel and keeps the original in the JSON backup. If a photo cannot be read, the app names the affected entry and stops before locking. Save a JSON backup before replacing any photo.
 
 To scan more after locking, use **Unlock Editing** in **Export & Lock**. On a phone this brings you back to **Container Entry**. Export again when finished. **Download Excel Again** gives you another copy of an unchanged locked report and keeps the existing cloud save confirmation. If you see an **OVERWRITE** prompt, cancel unless you have verified which cloud audit you intend to replace.
-
-**Clear Completed Audit (If Needed)** stays visible but disabled until you export the current audit and lock it. You can leave the audit in place. To clear entries on this device, follow these steps.
-
-1. Check the Excel report. In **Export & Lock**, select **Download Locked Backup** and keep the JSON file somewhere safe. Open **Clear Completed Audit (If Needed)**.
-2. Select **Verify Backup File** and choose the saved JSON file. The app checks the locked audit, including active and deleted entries, photos and the SiteLink list. Verification runs on this device and leaves the audit intact.
-3. Once the file matches, type **FINISHED** and confirm **Clear Entries on This Device**. The app saves a recovery copy before clearing entries and keeps the SiteLink list. If verification or the recovery copy fails, the entries stay in place. If an unfinished entry or scan remains, the app asks before carrying it into the next audit. Cancel to keep the current audit intact.
 
 ## Automated checks
 
