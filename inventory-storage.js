@@ -210,11 +210,14 @@ const inventoryStorage = (() => {
     return true;
   }
 
-  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint } = {}) {
+  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint, beforeRestore } = {}) {
     // The counter shares the audit's revision, so a rejected or stale entry cannot advance it.
     const count = (cachedAudits.get(presetKey)?.checkpointCount || 0) + 1;
     const due = Boolean(newEntry) && count >= checkpointInterval;
-    const commit = backup => updateAudit(presetKey, expectedRevision, backup ? [recoveryStoreName] : [], (record, transaction) => {
+    const stores = due || beforeRestore ? [recoveryStoreName] : [];
+    const commit = backup => updateAudit(presetKey, expectedRevision, stores, (record, transaction) => {
+      // A failed restore must also roll back any eviction from the five-copy history.
+      if (beforeRestore) addRecovery(record, transaction, beforeRestore);
       record.values = { ...record.values, ...Object.fromEntries(pairs) };
       if (resetCheckpoint || newEntry) record.checkpointCount = resetCheckpoint || due ? 0 : count;
       if (resetCheckpoint || due) record.checkpointSkipped = due && !backup;
@@ -249,15 +252,20 @@ const inventoryStorage = (() => {
     });
   }
 
-  function appendRecoveryCopy(presetKey, expectedRevision, backup) {
+  function addRecovery(record, transaction, backup) {
+    const store = transaction.objectStore(recoveryStoreName);
+    const metadata = recoveryMetadata(backup, "revision-" + record.revision);
+    metadata.revision = record.revision;
+    store.add(recoveryRecord(record.presetKey, metadata, backup));
+    record.recoveries = [metadata, ...record.recoveries];
+    for (const { id } of record.recoveries.splice(recoveryLimit)) store.delete([record.presetKey, id]);
+  }
+
+  function appendRecoveryCopy(presetKey, expectedRevision, backup, formPairs = []) {
     return updateAudit(presetKey, expectedRevision, [recoveryStoreName], (record, transaction) => {
-      const store = transaction.objectStore(recoveryStoreName);
-      const metadata = recoveryMetadata(backup, "revision-" + record.revision);
-      metadata.revision = record.revision;
-      store.add(recoveryRecord(presetKey, metadata, backup));
-      const recoveries = [metadata, ...record.recoveries];
-      for (const { id } of recoveries.splice(recoveryLimit)) store.delete([presetKey, id]);
-      return { ...record, recoveries };
+      addRecovery(record, transaction, backup);
+      record.values = { ...record.values, ...Object.fromEntries(formPairs) };
+      return record;
     });
   }
 

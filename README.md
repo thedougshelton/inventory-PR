@@ -37,6 +37,8 @@ On your phone, **Continue Scanning** takes you back to Container Entry. While of
 
 If the import preview reports duplicate column names, check the spreadsheet and keep one column for each field. Save any unfinished entry before restoring a full backup or a device copy. You can cancel at the preview. After confirming, wait for the result before closing the app.
 
+Older full backups can contain a deleted entry and a later scan of the same container. The app keeps both when they have different entry numbers. A file missing an inspection or its time cannot be restored safely. Keep the original and choose another copy. When restoring from Cloud Save History, check the incoming counts. Some older versions contain only a SiteLink list.
+
 Check the date and count before accepting a cloud list. Some older lists included the three size headings `000008`, `000012` and `000016` in the count. The confirmation identifies those rows and shows the usable count. If the count or date looks wrong, cancel and send a fresh SiteLink file from the computer. Loading a list keeps your saved scans.
 
 A dimension such as “8 ft × 16 ft” is ambiguous. The app uses a separate length column when available and otherwise marks the size as unchecked. CSV dates without times keep their calendar day.
@@ -80,6 +82,8 @@ If there isn’t room for the extra copy, the app retries the entry alone. Check
 
 Restoring a full backup file, a device copy or a prior version from **Cloud Save History** changes only this device. If a cloud audit already exists, the next manual cloud save asks before overwriting it. Cancel if the cloud copy may contain scans you still need. Keep a separate JSON backup before comparing versions.
 
+When restoring a device copy, the app saves your previous audit and replaces the working records in a single transaction. If storage fills up, both the current audit and the copy you selected remain available. If the app flags damaged records, download the original data before deciding whether to keep the readable records.
+
 ## Finishing safely
 
 To clear a completed audit on an iPhone or iPad, exit **Big Entry Mode** and check the selected audit. Clearing affects only that device. Your computer, cloud audit and uploaded SiteLink list stay unchanged.
@@ -92,6 +96,8 @@ The app saves and checks a recovery copy on this device, even offline. If that c
 
 To undo a clear, go to **Audit Setup → Backups & Recovery → Recovery Copies on This Device**, choose **Before Finished List Clear** and restore it. Switch back to **Phone view** before scanning again.
 
+To remove just the SiteLink list, open **Clear Uploaded Document** below **Clear Completed Audit** on your phone or computer. Check the file name and container count, tap **Clear Document on This Device** and confirm. The app saves a recovery copy as part of the same operation. If it fails, the document and existing copies stay in place. Scans, notes, photos, the original file and cloud data stay unchanged. The same action is available in **Audit Setup → List options → Remove List** on the computer.
+
 **Download Locked Backup (Optional)** saves a separate JSON file you can keep on another device. The automatic recovery copy lives in this browser and can be lost if the device or its browser data is lost.
 
 Excel exports include photos the browser can open. For older image formats the app creates a JPEG copy for Excel and keeps the original in the JSON backup. If a photo cannot be read, the app names the affected entry and stops before locking. Save a JSON backup before replacing any photo.
@@ -100,9 +106,11 @@ To scan more after locking, use **Unlock Editing** in **Export & Lock**. On a ph
 
 ## Automated checks
 
-With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs` from the project directory. To repeat the app checks in Playwright WebKit, set `INVENTORY_WEBKIT=1` and run `node --test tests/inventory.test.cjs`. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview.
+With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs` from the project directory. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview. They exercise the Supabase function in this repository. Check the deployed function separately before relying on server-side safeguards.
 
-On Node.js 24.4+, run `node --test tests/offline-reopen.test.cjs` for the offline restart check. It uses a disposable profile, stops its local server and reopens the app three times. Set `INVENTORY_WEBKIT=1` to run the same test with Playwright WebKit and its iPhone 15 profile.
+To repeat the app checks, run `node --test tests/inventory.test.cjs` with `INVENTORY_WEBKIT=1` for WebKit or `INVENTORY_FIREFOX=1` for Firefox. With both flags unset, set `INVENTORY_BROWSER` to the path of a local Chrome or Edge executable.
+
+On Node.js 24.4+, run `node --test tests/offline-reopen.test.cjs` with the same browser settings for the offline restart check. It uses a disposable profile, stops its local server and reopens the app three times. WebKit uses the iPhone 15 profile. For Firefox, the test simulates the offline indicator while the server is shut down because Playwright's network switch also blocks access to cached files.
 
 Run `node --test tests/responsive.test.cjs` for Android phone, foldable and tablet profiles in Chromium. Set `INVENTORY_WEBKIT=1` and run it again for iPhone and iPad profiles in WebKit. The profile names were tested with Playwright 1.66.0. Both runs check portrait and landscape layouts, with extra cases for enlarged text, narrow screens and simulated display cutouts. They use synthetic records and browser emulation. Physical camera capture, system keyboards and manufacturer browsers still need real-device checks.
 

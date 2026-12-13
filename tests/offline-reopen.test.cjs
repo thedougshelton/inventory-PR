@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { chromium, webkit, devices } = require("playwright");
-const browser = process.env.INVENTORY_WEBKIT === "1" ? webkit : chromium;
+const { chromium, firefox, webkit, devices } = require("playwright");
+const browser = process.env.INVENTORY_FIREFOX === "1" ? firefox :
+  process.env.INVENTORY_WEBKIT === "1" ? webkit : chromium;
 
 test(browser.name() + " offline entries and a photo survive three restarts including an interrupted save", async t => {
   const root = path.resolve(__dirname, "..");
@@ -36,8 +37,10 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   async function launch(offline) {
     await context?.close();
     context = await browser.launchPersistentContext(profile.path, {
-      ...(browser === webkit ? devices["iPhone 15"] : { executablePath: process.env.INVENTORY_BROWSER || undefined }),
-      offline, hasTouch: true, isMobile: true, deviceScaleFactor: 1, viewport: { width: 393, height: 852 }
+      ...(browser === webkit ? devices["iPhone 15"] : {}),
+      ...(browser === chromium ? { executablePath: process.env.INVENTORY_BROWSER || undefined } : {}),
+      ...(browser === firefox ? {} : { offline, isMobile: true }),
+      hasTouch: true, deviceScaleFactor: 1, viewport: { width: 393, height: 852 }
     });
     await context.route(/^https?:\/\/(?!127\.0\.0\.1:)/, route => {
       errors.push("Unexpected external request");
@@ -47,6 +50,11 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
     page.setDefaultTimeout(12000);
     page.on("pageerror", err => errors.push(err.message));
     page.on("dialog", dialog => { errors.push(dialog.message()); return dialog.dismiss(); });
+    // Firefox's Playwright offline switch blocks even cached service-worker requests.
+    // The server is stopped for every engine. Simulate just the connection indicator here.
+    if (offline && browser === firefox) {
+      await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { value: false }));
+    }
     const response = await page.goto(url);
     if (offline) {
       assert.ok(!server.listening && response.ok());
@@ -63,12 +71,18 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   await page.evaluate(() => registerAppServiceWorker());
   await page.waitForFunction(() => !/checking/i.test(offlineBadge.textContent));
   assert.match(await page.locator("#offlineBadge").textContent(), /ready offline/i);
+  assert.ok(await page.locator("#updateBanner").isHidden(), "a fresh install should not prompt for its own update");
   await page.selectOption("#cloudPreset", "tampa_vacant");
   await page.fill("#employeeInitials", "QA");
   await page.click("#entryModeBtn");
   assert.ok(await page.locator("#offlineBadge").isVisible());
-  await context.setOffline(true);
   await new Promise(resolve => server.close(resolve));
+  if (browser === firefox) {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { value: false });
+      window.dispatchEvent(new Event("offline"));
+    });
+  } else await context.setOffline(true);
 
   async function reviewPhoto(code) {
     const image = await page.evaluate(value => {
