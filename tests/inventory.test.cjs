@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 
 const root = path.resolve(__dirname, "..");
 const app = "http://127.0.0.1:5188/";
@@ -16,7 +16,9 @@ const paths = new Map(assets.map(asset => [new URL(asset, app).href, asset.split
 let browser;
 
 before(async () => {
-  browser = await chromium.launch({ executablePath: process.env.INVENTORY_BROWSER || undefined });
+  browser = process.env.INVENTORY_WEBKIT === "1"
+    ? await webkit.launch()
+    : await chromium.launch({ executablePath: process.env.INVENTORY_BROWSER || undefined });
 });
 after(async () => browser?.close());
 
@@ -98,6 +100,7 @@ async function setup(t, device = {}, init) {
   const page = await open();
   const id = key => page.locator("#" + key);
   async function expand(key) {
+    if (["activeEntriesDetails", "deletedEntriesDetails", "summaryDetails", "reportDetails"].includes(key)) await expand("inventoryAuditDetails");
     if (!await id(key).evaluate(node => node.open)) await id(key).locator(":scope > summary").click();
   }
   const idle = () => page.waitForFunction(() => !auditWritePending && !cloudActionInProgress && !localRecoveryWorking);
@@ -113,12 +116,753 @@ async function setup(t, device = {}, init) {
   }
   const codes = () => page.evaluate(() => entries.map(item => item.code));
   const download = async key => {
+    if (key === "finalExportBtn" || key === "finishDownloadBtn") await expand("completionPanel");
     const [file] = await Promise.all([page.waitForEvent("download"), click(key)]);
     return fs.readFileSync(await file.path());
   };
   await expand("auditDocumentDetails");
   return { page, open, id, expand, click, add, idle, codes, cloud, download };
 }
+
+test("audit reliability: a blank session keeps its locked backup and cloud confirmation after reopening", async t => {
+  const { page, id, add, click, download, expand, cloud } = await setup(t);
+  await id("sessionName").fill(" ");
+  await add("D37001");
+  const name = await id("sessionName").inputValue();
+  assert.ok(name.trim());
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await click("saveCloudBtn");
+  assert.equal(cloud.row.payload.sessionName, name);
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  assert.equal(JSON.parse(backup).sessionName, name);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.equal(await id("sessionName").inputValue(), name);
+  assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+  assert.ok(await page.evaluate(() => editLocked && hasFreshFinalExport()));
+  await expand("finishClearDetails");
+  assert.ok(await id("finalReport").isHidden());
+  assert.ok(await id("finishDownloadBtn").isHidden());
+  await verifyLockedBackup(page, id, backup);
+  assert.deepEqual(cloud.calls, ["save"]);
+});
+
+test("audit reliability: another tab picks up a manual cloud receipt and preserves the local draft", async t => {
+  const { id, page, open, add, click, cloud } = await setup(t);
+  await add("D37002");
+  await id("containerInput").fill("D37003");
+  await id("notesInput").fill("Door seal");
+  const second = await open();
+  assert.ok(await second.evaluate(() => hasUnsavedCloudChanges()));
+  await click("saveCloudBtn");
+  await second.waitForFunction(() => !hasUnsavedCloudChanges() && /draft excluded/i.test(cloudSaveBadge.textContent));
+  assert.equal(await second.locator("#containerInput").inputValue(), "D37003");
+  assert.equal(await second.locator("#notesInput").inputValue(), "DOOR SEAL");
+  assert.equal(await second.evaluate(() => confirmedScans.size), 1);
+  assert.equal(await second.evaluate(() => lastCloudRemoteUpdatedAt), cloud.row.updated_at);
+  await page.evaluate(() => invalidateCloudConfirmation());
+  await second.waitForFunction(() => hasUnsavedCloudChanges());
+  assert.equal(await second.evaluate(() => lastCloudRemoteUpdatedAt), cloud.row.updated_at);
+  assert.deepEqual(cloud.calls, ["save"]);
+});
+
+test("audit reliability: committed entries stay saved if draft cleanup fails, including on reload", async t => {
+  const { page, id, add, click, codes, cloud } = await setup(t);
+  await add("D37004");
+  await id("containerInput").fill("D37005");
+  await id("notesInput").fill("Small dent");
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === entryFormStateStorageKey()) throw new DOMException("Full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  await click("addBtn");
+  assert.match(await id("status").textContent(), /saved #2 D37005.*draft.*do not rescan/i);
+  assert.match(await id("savedText").textContent(), /saved on this device/i);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(entryFormStateStorageKey())).containerNumber), "D37005");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D37004", "D37005"]);
+  assert.equal(await page.evaluate(() => entries[1].notes), "SMALL DENT");
+  assert.equal(await id("containerInput").inputValue(), "");
+  assert.equal(await id("notesInput").inputValue(), "");
+  // Intentionally retyping the same draft must not be mistaken for the old one.
+  await page.evaluate(() => { containerEntryDetails.open = true; });
+  await id("containerInput").fill("D37005");
+  await id("notesInput").fill("Small dent");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.equal(await id("containerInput").inputValue(), "D37005");
+  assert.equal(await id("notesInput").inputValue(), "SMALL DENT");
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("audit reliability: carrying a draft across a finished clear requires an explicit choice", async t => {
+  const { page, id, add, click, download, expand, codes, cloud } = await setup(t);
+  await add("D37006");
+  await id("containerInput").fill("D37007");
+  await id("notesInput").fill("Old note");
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  const clear = async () => {
+    await verifyLockedBackup(page, id, backup);
+    await id("finishConfirm").fill("FINISHED");
+    await click("finishClearBtn");
+  };
+  await page.evaluate(() => {
+    const ask = window.confirm;
+    window.confirm = message => {
+      if (!message.includes("Carry the unfinished")) return ask(message);
+      window.confirm = ask;
+      return false;
+    };
+  });
+  await clear();
+  assert.deepEqual(await codes(), ["D37006"]);
+  assert.match(await id("finishFeedback").textContent(), /nothing was cleared/i);
+  assert.equal(await id("containerInput").inputValue(), "D37007");
+  await clear();
+  await page.waitForFunction(() => !auditWritePending && !editLocked);
+  assert.match(cloud.lastConfirmation, /carry the unfinished/i);
+  assert.ok(await id("finishResult").isVisible());
+  assert.match(await id("finishResult").textContent(), /review the draft/i);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), []);
+  assert.equal(await id("containerInput").inputValue(), "D37007");
+  assert.equal(await id("notesInput").inputValue(), "OLD NOTE");
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("every 25 new entries create a local-only copy, keeping two alongside five safety copies", async t => {
+  const { page, add, id, click, expand, codes, cloud } = await setup(t);
+  const scan = (from, to) => page.evaluate(async ([start, end]) => {
+    for (let n = start; n <= end; n++) {
+      if (!await addEntry("D" + (30000 + n))) throw new Error("Scan failed at " + n);
+    }
+  }, [from, to]);
+  const copies = () => page.evaluate(() => inventoryStorage.getRecoveryCopies(selectedCloudPresetKey()));
+  await scan(1, 24);
+  assert.equal(await page.evaluate(() => addEntry("D30001")), false);
+  assert.ok(await page.evaluate(() => saveEntries()));
+  assert.deepEqual(await copies(), []);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  for (let n = 1; n <= 5; n++) assert.ok(await page.evaluate(n => saveRecoverySnapshot("SAFETY " + n), n));
+  const safety = await copies();
+  assert.equal(safety.length, 5);
+  await add("D30025");
+  const first = (await copies())[0];
+  assert.match(first.recoveryReason, /automatic/i);
+  assert.equal(first.activeCount, 25);
+  await scan(26, 75);
+  const all = await copies();
+  assert.deepEqual(all.slice(2), safety);
+  assert.deepEqual(all.slice(0, 2).map(copy => copy.activeCount), [75, 50]);
+  assert.equal(await page.evaluate(id => inventoryStorage.readRecoveryCopy(selectedCloudPresetKey(), id), first.id), null);
+  await expand("auditDocumentDetails");
+  await expand("auditBackupDetails");
+  await expand("deviceRecoveryDetails");
+  await id("localRecoverySelect").selectOption(all[1].id);
+  await click("restoreLastChangeBtn");
+  assert.equal((await codes()).length, 50);
+  assert.equal((await codes()).at(-1), "D30050");
+  assert.match((await copies())[0].recoveryReason, /before restoring/i);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("a failed automatic device copy does not lose the entry, overwrite a previous copy or trigger cloud sync", async t => {
+  const { page, id, codes, cloud } = await setup(t);
+  await page.evaluate(async () => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (value, ...args) {
+      if (this.name === "recoveryCopies" && value.backup.entries.length === 50) {
+        throw new DOMException("Simulated full storage", "QuotaExceededError");
+      }
+      return add.call(this, value, ...args);
+    };
+    for (let n = 1; n <= 50; n++) {
+      if (!await addEntry("D" + (31000 + n))) throw new Error("Scan failed at " + n);
+    }
+  });
+  await page.waitForFunction(() => !entryDeviceWarning.hidden);
+  await id("auditDocumentDetails").locator(":scope > summary").click();
+  assert.ok(await id("storageWarning").isVisible());
+  assert.match(await id("entryDeviceWarning").textContent(), /automatic device copy failed/i);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.equal((await codes()).length, 50);
+  assert.equal((await codes()).at(-1), "D31050");
+  assert.deepEqual(await page.evaluate(() => inventoryStorage.getRecoveryCopies(selectedCloudPresetKey())
+    .map(copy => copy.activeCount)), [25]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("unit photos use the remaining upload budget, including the thumbnail and replacing only their own photo", async t => {
+  const { page, add, cloud } = await setup(t);
+  await add("P12345");
+  const result = await page.evaluate(() => {
+    const item = entries[0];
+    item.photoDataUrl = "x".repeat(20000);
+    item.photoThumbDataUrl = "x".repeat(1000);
+    const previous = JSON.stringify(item);
+    const build = buildCloudPayload;
+    let padding = "✓";
+    buildCloudPayload = () => ({ ...build(), sessionName: padding });
+    imageToJpegDataUrl = (_, side) => "x".repeat(({ 480: 24000, 400: 16000, 320: 12000, 260: 9000, 92: 2000 })[side]);
+    const normal = compressUnitPhotoVersions({}, item);
+    padding += "x".repeat(remainingUnitPhotoBytes(item, normal.photoTakenAt) - 14000);
+    const tight = compressUnitPhotoVersions({}, item);
+    const payload = buildCloudPayload();
+    payload.entries = [{ ...item, photoDataUrl: tight.photoDataUrl, photoThumbDataUrl: tight.photoThumbDataUrl, photoTakenAt: tight.photoTakenAt }];
+    return [normal.photoDataUrl.length, tight.photoDataUrl.length, tight.overLimit,
+      new Blob([JSON.stringify(payload)]).size === CLOUD_MAX_PAYLOAD_BYTES, JSON.stringify(item) === previous];
+  });
+  assert.deepEqual(result, [24000, 12000, false, true, true]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("an oversized unit photo can be canceled or saved offline with a complete backup", async t => {
+  const { page, id, click, add, cloud, download } = await setup(t, { isMobile: true, hasTouch: true });
+  await click("entryModeBtn");
+  await add("P54321");
+  const image = await page.evaluate(() => {
+    const build = buildCloudPayload;
+    buildCloudPayload = () => ({ ...build(), sessionName: "x".repeat(CLOUD_MAX_PAYLOAD_BYTES) });
+    const canvas = document.createElement("canvas");
+    canvas.width = 800;
+    canvas.height = 600;
+    canvas.getContext("2d").fillText("P54321", 40, 40);
+    return canvas.toDataURL().split(",")[1];
+  });
+  async function choose() {
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("chooseUnitPhotoBtn")]);
+    await chooser.setFiles({ name: "unit.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+    await page.waitForFunction(() => !pendingPhotoTarget && !attachingPhoto && !auditWritePending);
+  }
+  await page.context().setOffline(true);
+  cloud.cancel = true;
+  await choose();
+  assert.match(cloud.lastConfirmation, /too large to save to the cloud/i);
+  assert.equal(await page.evaluate(() => entries[0].photoDataUrl), "");
+  cloud.cancel = false;
+  await choose();
+  assert.match(await id("unitPhotoStatus").innerText(), /download a full backup/i);
+  await click("entryBackupShortcut");
+  const { entries: [row] } = JSON.parse(await download("downloadFullAuditBackupBtn"));
+  assert.equal(row.code, "P54321");
+  assert.match(row.photoDataUrl, /^data:image\/jpeg;base64,/);
+  assert.match(row.photoThumbDataUrl, /^data:image\/jpeg;base64,/);
+  assert.equal(await page.evaluate(() => pictureExportItems()[0].dataUrl), row.photoDataUrl);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("pending scans track confirmed saves, edits, deletions and restores across device views and audits", async t => {
+  const { page, id, expand, click, add, cloud } = await setup(t, { isMobile: true, hasTouch: true });
+  const pending = id("pendingScanStatus");
+  const check = async message => {
+    assert.ok(await pending.isVisible());
+    assert.match(await pending.textContent(), message);
+  };
+  assert.ok(await pending.isHidden());
+  await page.context().setOffline(true);
+  await click("entryModeBtn");
+  await add("D31121");
+  await add("D31122");
+  await check(/2 scans on device · 2 scans awaiting cloud save/);
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  assert.deepEqual(cloud.calls, []);
+  cloud.reply = () => ({ row: {} });
+  await click("saveCloudEntryModeBtn");
+  await check(/2 scans awaiting cloud save/);
+  cloud.reply = null;
+  await click("saveCloudEntryModeBtn");
+  await check(/0 awaiting cloud save/);
+  await add("D31123");
+  await check(/3 scans on device · 1 scan awaiting/);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await check(/3 scans on device · 1 scan awaiting/);
+  await click("entryModeBtn");
+  await id("cloudPreset").selectOption("tampa_vacant");
+  assert.ok(await pending.isHidden());
+  await id("cloudPreset").selectOption("tampa");
+  await check(/3 scans on device · 1 scan awaiting/);
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Edit D31121", exact: true }).click();
+  await id("editNotes").fill("Inspect seal");
+  await click("saveEditBtn");
+  await check(/2 scans awaiting/);
+  await page.getByRole("button", { name: "Delete D31122", exact: true }).click();
+  await click("confirmDeleteBtn");
+  await check(/2 scans and 1 deletion awaiting/);
+  await expand("deletedEntriesDetails");
+  await page.getByRole("button", { name: "Restore D31122", exact: true }).click();
+  await page.waitForFunction(() => entries.length === 3 && !auditWritePending);
+  await check(/3 scans awaiting/);
+  assert.deepEqual(cloud.calls, ["save", "save"]);
+});
+
+test("the pending count uses the submitted scans and falls back safely without a matching receipt", async t => {
+  const { page, id, add, cloud, idle } = await setup(t, { isMobile: true, hasTouch: true });
+  await add("D31001");
+  let release, submitted;
+  const request = new Promise(resolve => { submitted = resolve; });
+  cloud.reply = () => new Promise(resolve => {
+    release = () => resolve({ row: { updated_at: new Date().toISOString() } });
+    submitted();
+  });
+  await id("saveCloudBtn").click();
+  await request;
+  try {
+    for (const key of ["guideReviewBtn", "reviewPhoneBtn"]) {
+      assert.equal(await id(key).textContent(), "Save Scans to Cloud");
+      assert.ok(await id(key).isDisabled(), key + " should wait for the pending save");
+    }
+    assert.ok(await page.evaluate(() => addEntry("D31002")));
+    assert.ok(await id("reviewPhoneBtn").isDisabled());
+  } finally {
+    release();
+  }
+  await idle();
+  assert.ok(await id("guideReviewBtn").isEnabled());
+  assert.ok(await id("reviewPhoneBtn").isEnabled());
+  assert.match(await id("pendingScanStatus").textContent(), /2 scans on device · 1 scan awaiting/);
+  await page.evaluate(() => localStorage.removeItem(auditStorageKey(CLOUD_SCAN_RECEIPT_PREFIX)));
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.match(await id("pendingScanStatus").textContent(), /count available after next cloud save/i);
+  assert.deepEqual(cloud.calls, ["save"]);
+});
+
+test("a locked backup still verifies after reopening with a photo and a deleted entry", async t => {
+  const { page, id, click, expand, add, download, codes, cloud } = await setup(t);
+  await add("D31131");
+  await add("D31132");
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Delete D31132", exact: true }).click();
+  await click("confirmDeleteBtn");
+  await page.evaluate(async () => {
+    entries[0].photoDataUrl = document.createElement("canvas").toDataURL();
+    await saveEntries();
+  });
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await expand("auditDocumentDetails");
+  await expand("finishClearDetails");
+  await verifyLockedBackup(page, id, backup);
+  assert.ok(await id("finishConfirm").isEnabled());
+  assert.ok(await id("finishClearBtn").isDisabled());
+  assert.deepEqual(await codes(), ["D31131"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("a changed photo counts once and optional counter storage cannot block a cloud save", async t => {
+  const { page, id, add, click, cloud } = await setup(t, { isMobile: true, hasTouch: true });
+  await add("D11111");
+  await add("D11112");
+  await page.evaluate(async () => {
+    entries[0].photoDataUrl = document.createElement("canvas").toDataURL();
+    await saveEntries();
+    render();
+  });
+  await click("saveCloudBtn");
+  await id("employeeInitials").fill("QA");
+  assert.match(await id("pendingScanStatus").textContent(), /other audit changes awaiting/i);
+  await page.evaluate(async () => {
+    const value = entries[0].photoDataUrl;
+    entries[0].photoDataUrl = value.replace("iVBOR", "aVBOR");
+    await saveEntries();
+    render();
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key.startsWith(CLOUD_SCAN_RECEIPT_PREFIX)) throw new DOMException("Full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  assert.match(await id("pendingScanStatus").textContent(), /2 scans on device · 1 scan awaiting/);
+  await click("saveCloudBtn");
+  assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await add("D11113");
+  assert.match(await id("pendingScanStatus").textContent(), /3 scans on device · 1 scan awaiting/);
+  assert.deepEqual(cloud.calls, ["save", "save"]);
+});
+
+test("downloading the same locked Excel report again leaves the cloud confirmation and device revision intact", async t => {
+  const { page, id, add, click, download, cloud } = await setup(t);
+  await add("D57310");
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await click("saveCloudBtn");
+  const revision = () => page.evaluate(() => [lastSavedAt, inventoryStorage.getAuditRevision(activeCloudPresetKey)]);
+  const before = await revision();
+  assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+  assert.ok((await download("finalExportBtn")).length);
+  assert.deepEqual(await revision(), before);
+  assert.ok(await page.evaluate(() => editLocked && hasFreshFinalExport()));
+  assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+  assert.match(await id("auditExportStatus").textContent(), /editing remains locked/i);
+  assert.deepEqual(cloud.calls, ["save"]);
+});
+
+test("unlocking on a phone returns to scanning with the original entries and no automatic upload", async t => {
+  const { page, id, add, click, codes, download, cloud } = await setup(t, { isMobile: true, hasTouch: true });
+  await click("computerViewBtn");
+  await add("D57320");
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await click("phoneViewBtn");
+  await id("containerEntryDetails").locator(":scope > summary").click();
+  await click("unlockBtn");
+  assert.ok(await id("unlockBtn").isHidden());
+  assert.ok(await id("containerInput").isEditable());
+  assert.ok(await id("containerInput").isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement.closest("details")?.id), "containerEntryDetails");
+  assert.match(await id("workNotice").textContent(), /editing unlocked/i);
+  await add("D57321");
+  assert.deepEqual(await codes(), ["D57320", "D57321"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+async function reviewCameraCode({ page, click }, code) {
+  const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("chooseContainerOcrPhotoBtn")]);
+  await chooser.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  await page.evaluate(value => showOcrReview(value, "Check the number.", "warning"), code);
+  await page.waitForFunction(() => !ocrCropState.draftPending);
+  await click("ocrUseVerifiedBtn");
+  await page.waitForFunction(() => !ocrSavingEntry);
+}
+
+test("camera confirmation preserves inventory warnings, manual drafts and focus in Big Entry", async t => {
+  const device = await setup(t, { isMobile: true, hasTouch: true });
+  const { page, id, click, cloud, codes } = device;
+  await id("occupiedFileInput").setInputFiles({
+    name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,16\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await click("entryModeBtn");
+  await id("containerSize").selectOption("12 ft");
+  await id("containerInput").fill("D11111");
+  await page.context().setOffline(true);
+  for (const [code, reason] of [["D12345", /expected 16 ft.*12 ft/i], ["D12346", /not on inventory/i]]) {
+    await reviewCameraCode(device, code);
+    assert.match(await id("ocrStatus").getAttribute("class"), /warning/);
+    const message = await id("ocrStatus").textContent();
+    assert.match(message, /saved.*on this device/i);
+    assert.match(message, reason);
+    assert.match(message, /manual draft/i);
+    assert.equal(await id("containerInput").inputValue(), "D11111");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "scanContainerOcrBtn");
+  }
+  assert.deepEqual(await codes(), ["D12345", "D12346"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("camera success returns to scanning while a blocked duplicate stays open for review", async t => {
+  const device = await setup(t);
+  const { page, id, expand, codes } = device;
+  await expand("containerEntryDetails");
+  await reviewCameraCode(device, "D34567");
+  assert.match(await id("ocrStatus").textContent(), /verified and saved D34567 on this device/i);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "scanContainerOcrBtn");
+  await reviewCameraCode(device, "D34567");
+  assert.match(await id("ocrStatus").textContent(), /duplicate/i);
+  assert.ok(await id("ocrReviewPanel").isVisible());
+  assert.equal(await id("ocrReviewInput").inputValue(), "D34567");
+  assert.deepEqual(await codes(), ["D34567"]);
+});
+
+test("clearing a completed audit starts a fresh handoff while keeping the SiteLink list", async t => {
+  const { page, id, click, add, expand, codes, cloud, download } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "SiteLink.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD41234,12\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length && !auditWritePending);
+  await click("sendListBtn");
+  assert.equal(await page.evaluate(() => handoffStage()), "receive");
+  await add("D41234");
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await click("saveCloudBtn");
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  const receipt = () => page.evaluate(() => [transferredListRevision(), localStorage.getItem(listReceiptKey() + "_later")]);
+  await page.evaluate(() => localStorage.setItem(listReceiptKey() + "_later", "later"));
+  const sent = await receipt();
+  assert.ok(sent[0]);
+  cloud.cancel = true;
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  await click("finishClearBtn");
+  assert.deepEqual(await receipt(), sent);
+  assert.deepEqual(await codes(), ["D41234"]);
+  cloud.cancel = false;
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  await click("finishClearBtn");
+  await page.waitForFunction(() => !editLocked && !auditWritePending);
+  assert.deepEqual(await receipt(), ["", null]);
+  assert.ok(await id("listTransferStatus").isHidden());
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await expand("auditDocumentDetails");
+  assert.equal(await page.evaluate(() => handoffStage()), "send");
+  assert.ok(await id("sendListBtn").isVisible());
+  assert.equal(await id("guideStep").textContent(), "Step 1 of 4");
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["D41234"]);
+  assert.deepEqual(await codes(), []);
+  assert.deepEqual(cloud.calls, ["load", "save", "save"]);
+  assert.equal(cloud.row.payload.entries[0].code, "D41234");
+});
+
+test("offline list and cloud actions explain how to reconnect before asking for a PIN", async t => {
+  const { page, id, click, expand, add, cloud, codes } = await setup(t);
+  let prompts = 0;
+  page.on("dialog", dialog => { if (dialog.type() === "prompt") prompts++; });
+  await id("occupiedFileInput").setInputFiles({
+    name: "SiteLink.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD41235,12\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length && !auditWritePending);
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  async function blocked(button, feedback) {
+    await click(button);
+    assert.ok(await id(feedback).isVisible());
+    assert.match(await id(feedback).textContent(), /offline.*reconnect/i);
+    assert.equal(prompts, 0);
+    assert.deepEqual(cloud.calls, []);
+  }
+  await blocked("sendListBtn", "listTransferStatus");
+  await blocked("loadCloudCombinedBtn", "cloudSyncStatus");
+  await expand("auditBackupDetails");
+  await expand("cloudHistoryDetails");
+  await blocked("refreshCloudHistoryBtn", "cloudHistoryStatus");
+  await click("switchDeviceBtn");
+  await blocked("loadListBtn", "listTransferStatus");
+  await add("D41235");
+  await blocked("saveCloudBtn", "cloudSyncStatus");
+  assert.match(await id("cloudSyncStatus").textContent(), /saved entries are on this device/i);
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  assert.deepEqual(cloud.calls, []);
+  await click("saveCloudBtn");
+  assert.equal(prompts, 1);
+  assert.deepEqual(cloud.calls, ["save"]);
+  assert.deepEqual(await codes(), ["D41235"]);
+});
+
+test("review shows only listed scans as progress, flags mismatches and returns to review from the report", async t => {
+  const { page, id, click, add, expand, cloud } = await setup(t);
+  await expand("inventoryAuditDetails");
+  assert.ok(await id("listProgress").isHidden());
+  await id("occupiedFileInput").setInputFiles({
+    name: "SiteLink.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD21451,12\nD21452,16\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  const progress = () => id("listProgress").evaluate(bar => [bar.value, bar.max, bar.getAttribute("aria-valuetext")]);
+  assert.deepEqual(await progress(), [0, 2, "0 of 2"]);
+  await add("D21451");
+  await add("D21453");
+  assert.deepEqual(await progress(), [1, 2, "1 of 2"]);
+  assert.match(await id("occupiedStatus").textContent(), /1 still to scan.*1 off the list/);
+  assert.equal(await id("count").textContent(), "2");
+  assert.equal(await id("listTotalMetric").textContent(), "2");
+  await add("D21452");
+  assert.deepEqual(await progress(), [2, 2, "2 of 2"]);
+  assert.match(await id("occupiedStatus").textContent(), /1 off the list.*1 size mismatch/);
+  assert.ok(await id("occupiedStatus").evaluate(el => el.classList.contains("warning")));
+  assert.ok(await id("reviewPhoneBtn").isHidden());
+  await click("reviewReportBtn");
+  await page.locator("#reportDetails .back-to-review").click();
+  assert.equal(await page.evaluate(() => document.activeElement.closest("details")?.id), "inventoryAuditDetails");
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Delete D21452", exact: true }).click();
+  await click("confirmDeleteBtn");
+  assert.deepEqual(await progress(), [1, 2, "1 of 2"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("the offline phone guide favors scanning and review only uploads on a deliberate tap after reconnect", async t => {
+  const { page, id, click, add, expand, cloud, codes } = await setup(t, { isMobile: true, hasTouch: true });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await add("D22442");
+  await page.waitForFunction(() => guideNextBtn.classList.contains("primary"));
+  assert.match(await id("guideText").textContent(), /scanning offline.*reconnect/i);
+  assert.match(await id("progressHelp").textContent(), /reconnect/i);
+  assert.equal(await id("guideReviewBtn").textContent(), "Review Scans");
+  await click("guideReviewBtn");
+  assert.equal(await id("reviewPhoneBtn").textContent(), "Continue Scanning");
+  await click("reviewPhoneBtn");
+  assert.equal(await page.evaluate(() => document.activeElement.closest("details")?.id), "containerEntryDetails");
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => guideReviewBtn.classList.contains("primary"));
+  assert.equal(await id("guideReviewBtn").textContent(), "Save Scans to Cloud");
+  await click("entryReviewBtn");
+  assert.deepEqual(cloud.calls, []);
+  assert.equal(await id("reviewPhoneBtn").textContent(), "Save Scans to Cloud");
+  await click("reviewReportBtn");
+  assert.equal(await id("reportExportBtn").textContent(), "Go to Save Scans");
+  assert.equal(await id("reportExportBtn").getAttribute("aria-controls"), "auditDocumentDetails");
+  await click("reportExportBtn");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "saveCloudBtn");
+  assert.deepEqual(cloud.calls, []);
+  await click("reviewPhoneBtn");
+  assert.deepEqual(cloud.calls, ["save"]);
+  assert.match(await id("reviewHelp").textContent(), /Get Scans from Phone/);
+  assert.equal(await id("reviewPhoneBtn").textContent(), "Continue Scanning");
+  await click("reviewReportBtn");
+  assert.ok(await id("reportExportBtn").isHidden());
+  await expand("completionPanel");
+  assert.ok(await id("auditFinalExportHelp").isVisible());
+  assert.match(await id("auditFinalExportHelp").textContent(), /computer/i);
+  assert.ok(await id("finalExportBtn").isHidden());
+  assert.ok(await id("finishClearLocked").isVisible());
+  assert.ok(await id("finishClearLocked").isDisabled());
+  assert.equal(await id("finishClearHint").innerText(), "Finish the audit on your computer first.");
+  assert.ok(await id("finishClearDetails").isHidden());
+  assert.deepEqual(cloud.calls, ["save"]);
+  assert.deepEqual(await codes(), ["D22442"]);
+});
+
+test("discrepancy page buttons bring the first new row into view in both directions", async t => {
+  const { page, id, expand, click } = await setup(t, { isMobile: true, hasTouch: true });
+  await click("switchDeviceBtn");
+  const rows = Array.from({ length: 53 }, (_, i) => "D" + (10000 + i) + ",16");
+  await id("occupiedFileInput").setInputFiles({
+    name: "list.csv", mimeType: "text/csv", buffer: Buffer.from(["Unit Number,Unit Size", ...rows].join("\n"))
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 53 && !auditWritePending);
+  await expand("inventoryAuditDetails");
+  const checkPage = async (button, expectedCode) => {
+    await click(button);
+    const first = id("occupiedComparisonList").locator("li").first();
+    assert.equal(await first.locator("strong").textContent(), expectedCode);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "auditDiscrepancyCount");
+    assert.ok(await first.evaluate(row => {
+      const rect = row.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= window.innerHeight;
+    }), "first discrepancy should be visible after paging");
+  };
+  await checkPage("auditDiscrepancyNext", "D10025");
+  await checkPage("auditDiscrepancyNext", "D10050");
+  assert.ok(await id("auditDiscrepancyNext").isDisabled());
+  await checkPage("auditDiscrepancyPrevious", "D10025");
+  await checkPage("auditDiscrepancyPrevious", "D10000");
+  assert.ok(await id("auditDiscrepancyPrevious").isDisabled());
+});
+
+test("SiteLink Excel preserves displayed IDs, uses usable sizes and builds one consistent comparison", async t => {
+  const { page, id, add } = await setup(t);
+  const input = await page.evaluate(() => {
+    const wb = inventoryXlsxReader.utils.book_new();
+    const ws = inventoryXlsxReader.utils.aoa_to_sheet([
+      ["Unit Number", "Unit Size", "Type", "Price"],
+      [1234, "8 x 16", "16 ft", 31.25],
+      ["D12346", "12 ft", "Occupied", 39.50]
+    ]);
+    ws.A2.z = "000000";
+    inventoryXlsxReader.utils.book_append_sheet(wb, ws, "Units");
+    return inventoryXlsxReader.write(wb, { type: "base64", bookType: "xlsx" });
+  });
+  await id("occupiedFileInput").setInputFiles({
+    name: "SiteLink.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(input, "base64")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.items.map(item => [item.code, item.type])),
+    [["001234", "16 ft"], ["D12346", "12 ft"]]);
+  await add("001234");
+  const result = await page.evaluate(() => {
+    const original = occupiedComparison;
+    let calls = 0;
+    occupiedComparison = () => { calls++; return original(); };
+    try {
+      const file = XLSX.write(buildAuditWorkbook(), { type: "array", bookType: "xlsx" });
+      const wb = inventoryXlsxReader.read(file, { type: "array" });
+      const raw = wb.Sheets["Full Uploaded Document"];
+      const audit = wb.Sheets["Audit Comparison"];
+      return { calls, raw: [raw.A6.t, raw.A6.v, raw.D6.v], audit: [audit.A2.v, audit.B2.v, audit.G2.v],
+        mismatch: wb.Sheets["Unit Size Not Matched"].A2.v };
+    } finally {
+      occupiedComparison = original;
+    }
+  });
+  assert.deepEqual(result, {
+    calls: 1, raw: ["s", "001234", 31.25], audit: ["FOUND - SIZE MISMATCH", "001234", "SIZE MISMATCH"],
+    mismatch: "001234"
+  });
+});
+
+test("SiteLink footprints with feet use a separate length or leave size unchecked", async t => {
+  const { page, id, expand, add } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "footprints.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Unit Number,Unit Size,Type\nD12345,8 FT x 16 FT,16 ft\nD12346,8ft x 12ft,Occupied\n")
+  });
+  await page.waitForFunction(() => inventoryColumnPicker || (occupiedMaster.codes.length === 2 && !auditWritePending));
+  assert.ok(await id("inventoryColumnPicker").isHidden(), "A footprint must not conflict with a recognized length");
+  await expand("containerEntryDetails");
+  await id("containerSize").selectOption("16 ft");
+  await add("D12345");
+  await add("D12346");
+  assert.deepEqual(await page.evaluate(() => {
+    const comparison = occupiedComparison();
+    const checks = buildAuditWorkbook().Sheets["Audit Comparison"];
+    return [expectedOccupiedSizeForCode("D12345"), comparison.uncheckedSizes.map(item => item.code),
+      comparison.sizeMismatches.length, checks.G2.v, checks.G3.v];
+  }), ["16 ft", ["D12346"], 0, "MATCH", "SIZE NOT CHECKED"]);
+});
+
+test("SiteLink asks about conflicting columns and discloses unchecked sizes in review and Excel", async t => {
+  const { page, id, click, expand, add, cloud } = await setup(t, { viewport: { width: 1100, height: 850 } });
+  const upload = () => id("occupiedFileInput").setInputFiles({ name: "list.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Branch report\nUnit Number,Unit Size,Type\nD12345,16 ft,12 ft\nD12346,,Unknown\n") });
+  await upload();
+  await id("inventoryColumnPicker").waitFor();
+  assert.match(await id("auditDocumentStatus").textContent(), /disagree on row 3/i);
+  assert.equal(await id("inventoryNumberColumn").inputValue(), "0");
+  assert.equal(await id("inventorySizeColumn").inputValue(), "");
+  await click("inventoryColumnsApply");
+  assert.ok(await id("inventoryColumnPicker").isVisible());
+  await click("inventoryColumnsCancel");
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), []);
+  await upload();
+  await id("inventorySizeColumn").selectOption("2");
+  await click("inventoryColumnsApply");
+  await page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  assert.match(cloud.lastConfirmation, /no size comparison for 1/i);
+  await add("D12345");
+  await add("D12346");
+  await expand("inventoryAuditDetails");
+  assert.match(await id("occupiedStatus").textContent(), /1 size not checked/i);
+  await id("auditDiscrepancyFilter").selectOption("unchecked");
+  assert.match(await id("occupiedComparisonList").textContent(), /D12346.*no usable size/i);
+  const report = await page.evaluate(() => {
+    const wb = buildAuditWorkbook();
+    const checks = wb.Sheets["Audit Comparison"];
+    return [checks.G2.v, checks.A3.v, checks.G3.v, wb.Sheets["Scanned Units Match Inventory"].E3.v, buildReportText()];
+  });
+  assert.deepEqual(report.slice(0, 4), ["MATCH", "FOUND - SIZE NOT CHECKED", "SIZE NOT CHECKED", "SIZE NOT CHECKED"]);
+  assert.match(report[4], /FOUND WITH SIZE NOT CHECKED: 1/);
+});
 
 test("controls, labels and accessibility references point to existing elements", async t => {
   const { page, add, expand, click } = await setup(t, {}, () => {
@@ -191,15 +935,20 @@ test("controls, labels and accessibility references point to existing elements",
 test("device save feedback waits for commit, survives denied persistence and never starts a cloud save", async t => {
   const { page, id, click, add, cloud, codes, idle } = await setup(t, { isMobile: true, hasTouch: true }, () => {
     window.persistenceCalls = 0;
-    Object.defineProperty(navigator.storage, "persist", { value: async () => {
-      window.persistenceCalls++;
-      throw new Error("Persistent storage unavailable");
+    // Supply the same rejected request in browsers with or without a native storage manager.
+    Object.defineProperty(navigator, "storage", { value: {
+      async persist() {
+        window.persistenceCalls++;
+        throw new Error("Persistent storage unavailable");
+      }
     } });
   });
   await click("entryModeBtn");
   await add("D31000");
   assert.equal(await page.evaluate(() => window.persistenceCalls), 1);
   await id("containerInput").fill("D31001");
+  await id("notesInput").fill("Check hinges");
+  await click("toggleContainerKeyboardBtn");
   await page.evaluate(() => {
     const write = inventoryStorage.writeAudit;
     inventoryStorage.writeAudit = () => new Promise((resolve, reject) => {
@@ -214,16 +963,35 @@ test("device save feedback waits for commit, survives denied persistence and nev
   assert.match(await id("status").textContent(), /saving D31001.*keep the app open/i);
   assert.match(await id("entryModeCloudSaveBadge").textContent(), /saving on device/i);
   assert.equal(await id("count").textContent(), "1");
+  // A second entry cannot overwrite the only draft before the first write succeeds.
+  await page.evaluate(() => renderLockState());
+  for (const field of ["containerInput", "notesInput"]) assert.ok(!await id(field).isEditable(), field);
+  for (const button of ["addBtn", "scanContainerOcrBtn", "chooseContainerOcrPhotoBtn", "containerSize"]) {
+    assert.ok(await id(button).isDisabled(), button);
+  }
+  assert.equal(await id("containerKeyboard").locator("button:enabled").count(), 0);
+  for (const field of ["containerInput", "notesInput"]) {
+    await id(field).evaluate(node => node.focus());
+    await page.keyboard.type("Z");
+  }
+  assert.equal(await id("containerInput").inputValue(), "D31001");
+  assert.equal(await id("notesInput").inputValue(), "CHECK HINGES");
   await page.evaluate(() => window.failWrite());
   await idle();
   assert.match(await id("status").textContent(), /could not save/i);
+  assert.ok(await id("containerInput").isEditable());
+  assert.ok(await id("notesInput").isEditable());
+  assert.ok(await id("scanContainerOcrBtn").isEnabled());
+  assert.ok(await id("containerKeyboard").locator("button:enabled").count() > 0);
   assert.equal(await id("containerInput").inputValue(), "D31001");
   assert.deepEqual(await codes(), ["D31000"]);
   await page.reload();
   await page.waitForFunction(() => auditStorageReady);
   assert.deepEqual(await codes(), ["D31000"]);
   assert.equal(await id("containerInput").inputValue(), "D31001");
+  assert.equal(await id("notesInput").inputValue(), "CHECK HINGES");
   await click("addBtn");
+  assert.equal(await page.evaluate(() => entries.at(-1).notes), "CHECK HINGES");
   assert.match(await id("status").textContent(), /Saved #2 D31001 on this device/i);
   await page.context().setOffline(true);
   await page.waitForFunction(() => /offline.*saved on device/i.test(entryModeCloudSaveBadge.textContent));
@@ -234,6 +1002,34 @@ test("device save feedback waits for commit, survives denied persistence and nev
   assert.equal(await page.evaluate(() => document.activeElement.id), "saveCloudEntryModeBtn");
   assert.deepEqual(cloud.calls, []);
   assert.deepEqual(await codes(), ["D31000", "D31001"]);
+});
+
+test("full JSON and device restores stop before carrying a draft into another audit", async t => {
+  const { page, add, id, click, expand, cloud, download, codes } = await setup(t);
+  await add("D31010");
+  await expand("auditBackupDetails");
+  const file = await download("downloadFullAuditBackupBtn");
+  await expand("deviceRecoveryDetails");
+  await click("saveRecoveryCopyBtn");
+  await add("D31011");
+  await id("notesInput").fill("Keep this note");
+  cloud.lastConfirmation = "";
+  await click("restoreLastChangeBtn");
+  assert.match(await id("localRecoveryStatus").innerText(), /unfinished entry/i);
+  assert.equal(cloud.lastConfirmation, "");
+  await id("containerInput").fill("D31012");
+  await click("toggleImportPanelBtn");
+  await id("backupFileInput").setInputFiles({ name: "older.json", mimeType: "application/json", buffer: file });
+  await page.waitForFunction(() => pendingImport?.canApply);
+  await click("applyImportBtn");
+  assert.match(await id("selectedFileInfo").textContent(), /unfinished entry/i);
+  assert.equal(cloud.lastConfirmation, "");
+  assert.deepEqual(await codes(), ["D31010", "D31011"]);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.equal(await id("containerInput").inputValue(), "D31012");
+  assert.equal(await id("notesInput").inputValue(), "KEEP THIS NOTE");
+  assert.deepEqual(await codes(), ["D31010", "D31011"]);
 });
 
 test("reconnect reminders survive reopening, respect the audit and only navigate until a manual save", async t => {
@@ -370,6 +1166,71 @@ test("Big Entry scan replacement preserves the reviewed photo on cancellation, b
   assert.ok(await id("ocrCropPanel").isVisible());
 });
 
+test("long typed, pasted and keypad numbers never save a six-character prefix, including after reopening", async t => {
+  const { page, id, expand, click, idle, codes } = await setup(t, { isMobile: true, hasTouch: true });
+  await expand("containerEntryDetails");
+  const field = id("containerInput");
+  await field.pressSequentially("d123456");
+  assert.equal(await field.inputValue(), "D123456");
+  assert.ok(await id("numberError").isVisible());
+  await field.press("Enter");
+  await idle();
+  assert.deepEqual(await codes(), []);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await expand("containerEntryDetails");
+  assert.equal(await field.inputValue(), "D123456");
+  assert.ok(await id("numberError").isVisible());
+  await click("addBtn");
+  assert.deepEqual(await codes(), []);
+  await field.fill("");
+  await page.keyboard.insertText("d23456 7");
+  assert.equal(await field.inputValue(), "D234567");
+  await click("addBtn");
+  assert.deepEqual(await codes(), []);
+  await click("entryModeBtn");
+  await click("toggleContainerKeyboardBtn");
+  const key = label => id("containerKeyboard").getByRole("button", { name: label, exact: true }).tap();
+  await key("Clear");
+  for (const digit of "D345678") await key(digit);
+  assert.equal(await field.inputValue(), "D345678");
+  await key("Enter");
+  await idle();
+  assert.deepEqual(await codes(), []);
+  await field.evaluate(el => el.setSelectionRange(6, 7));
+  await key("Backspace");
+  assert.equal(await field.inputValue(), "D34567");
+  assert.ok(await id("numberError").isHidden());
+  await key("Enter");
+  await idle();
+  assert.deepEqual(await codes(), ["D34567"]);
+});
+
+test("editing keeps the note caret in place and blocks saving clipped container numbers", async t => {
+  const { page, id, expand, add, click, codes } = await setup(t);
+  await expand("containerEntryDetails");
+  async function insertWord(field, offset, word) {
+    await field.focus();
+    await field.evaluate((el, pos) => el.setSelectionRange(pos, pos), offset);
+    await field.pressSequentially(word);
+  }
+  await id("notesInput").fill("LEFT SEAL");
+  await insertWord(id("notesInput"), 4, " door");
+  assert.equal(await id("notesInput").inputValue(), "LEFT DOOR SEAL");
+  await add("D12345");
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Edit D12345", exact: true }).click();
+  await id("editCode").fill("d234567");
+  await click("saveEditBtn");
+  assert.deepEqual(await codes(), ["D12345"]);
+  assert.equal(await id("editCode").inputValue(), "D234567");
+  assert.match(await id("editFeedback").textContent(), /exactly 6/i);
+  await id("editCode").fill("d23456");
+  await insertWord(id("editNotes"), 9, " bottom");
+  await click("saveEditBtn");
+  assert.deepEqual(await page.evaluate(() => entries.map(row => [row.code, row.notes])), [["D23456", "LEFT DOOR BOTTOM SEAL"]]);
+});
+
 test("Big Entry Mode preserves notes with their original container and supports keypad corrections", async t => {
   const { page, id, click, codes, expand, idle } = await setup(t, { isMobile: true, hasTouch: true });
   const key = label => id("containerKeyboard").getByRole("button", { name: label, exact: true }).tap();
@@ -452,6 +1313,10 @@ test("Big Entry keeps the photo for manual review if the OCR worker fails withou
   assert.equal(await id("ocrReviewInput").inputValue(), "");
   assert.ok(await id("ocrUseVerifiedBtn").isDisabled());
   assert.deepEqual(await codes(), ["D43210"]);
+  await id("ocrReviewInput").fill("d123456");
+  assert.equal(await id("ocrReviewInput").inputValue(), "D123456");
+  assert.ok(await id("ocrUseVerifiedBtn").isDisabled());
+  assert.match(await id("ocrReviewHint").textContent(), /too many characters/i);
   await id("ocrReviewInput").fill("D12345");
   await click("ocrUseVerifiedBtn");
   await page.waitForFunction(() => !ocrSavingEntry && !ocrCropState);
@@ -491,6 +1356,12 @@ test("Big Entry cloud controls report failures even when the entry panel is clos
   assert.deepEqual(await codes(), ["D55555"]);
 });
 
+async function verifyLockedBackup(page, id, buffer) {
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), id("finishVerifyBtn").click()]);
+  await picker.setFiles({ name: "locked.json", mimeType: "application/json", buffer });
+  await page.waitForFunction(() => !finishConfirm.disabled);
+}
+
 test("an uploaded list or a cleared audit cannot overwrite cloud scans in Big Entry Mode", async t => {
   const { page, id, click, add, cloud, download, expand } = await setup(t);
   await id("occupiedFileInput").setInputFiles({
@@ -508,6 +1379,7 @@ test("an uploaded list or a cleared audit cannot overwrite cloud scans in Big En
   await click("saveCloudBtn");
   assert.equal(cloud.row.payload.editLocked, true);
   await expand("finishClearDetails");
+  await verifyLockedBackup(page, id, await download("finishDownloadBtn"));
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
   await page.waitForFunction(() => !editLocked && !auditWritePending);
@@ -633,12 +1505,174 @@ test("choose an audit before entering initials and keep each audit's initials se
   assert.equal(await id("activeAuditLabel").textContent(), "Tampa Vacant Unit Audit");
   assert.equal(await page.evaluate(() => document.activeElement.id), "chooseOccupiedFileBtn");
   assert.ok(await id("sendListBtn").isHidden());
-  await click("finalExportBtn");
-  assert.match(await id("auditExportStatus").textContent(), /Get Scans from Phone/i);
+  assert.ok(await id("finalExportBtn").isDisabled());
+  assert.match(await id("auditFinalExportHelp").textContent(), /Get Scans from Phone/i);
+  assert.ok(await id("reportExportBtn").evaluate(button => button.hidden));
   assert.deepEqual(cloud.calls, []);
 });
 
-test("Container Entry comes immediately before Inventory Audit and both can stay open", async t => {
+test("five audit sections keep the final report in Inventory Review and export and clearing separate", async t => {
+  const { page, id, click, expand, add, download } = await setup(t, { viewport: { width: 1024, height: 768 } });
+  const panels = page.locator("main > section.card:not(.setup-card) > details");
+  assert.deepEqual(await panels.evaluateAll(nodes => nodes.map(node => node.id)), [
+    "auditDocumentDetails", "containerEntryDetails", "inventoryAuditDetails",
+    "completionPanel", "finishClearDetails"
+  ]);
+  const headers = await panels.evaluateAll(nodes => nodes.map(node =>
+    node.querySelector(":scope > summary").textContent.trim().replace(/\s+/g, " ")));
+  assert.deepEqual(headers, ["Audit Setup", "Container Entry", "Inventory Review",
+    "Export & Lock", "Clear Completed Audit (If Needed)"]);
+  const reportHeader = page.locator("#inventoryAuditDetails #deletedEntriesDetails + #reportDetails > summary");
+  assert.equal(await reportHeader.textContent(), "Final Inventory Report");
+  assert.ok(await id("finishClearLocked").isVisible());
+  assert.ok(await id("finishClearLocked").isDisabled());
+  await id("occupiedFileInput").setInputFiles({
+    name: "sample.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await id("sendListBtn").waitFor();
+  assert.ok(await id("changeListBtn").isHidden());
+  assert.ok(await id("clearOccupiedListBtn").isHidden());
+  await expand("listOptions");
+  assert.ok(await id("changeListBtn").isVisible());
+  assert.ok(await id("clearOccupiedListBtn").isVisible());
+  await add("D12345");
+  await click("entryReviewBtn");
+  await expand("summaryDetails");
+  await expand("deletedEntriesDetails");
+  assert.ok(await id("sizeSummary").isVisible());
+  await id("deletedList").getByText("No deleted entries yet.", { exact: true }).waitFor();
+  assert.ok(await id("deletedList").isVisible());
+  assert.ok(await id("finalReport").isHidden());
+  await click("reviewReportBtn");
+  await id("finalReport").filter({ hasText: "Active Entries: 1" }).waitFor();
+  assert.ok(await reportHeader.evaluate(el => el === document.activeElement));
+  await id("inventoryAuditDetails").locator(":scope > summary").click();
+  assert.ok(await id("finalReport").isHidden());
+  await add("D12346");
+  await expand("inventoryAuditDetails");
+  await id("finalReport").filter({ hasText: "Active Entries: 2" }).waitFor();
+  assert.ok(await id("finalExportBtn").isHidden());
+  assert.equal(await id("reportExportBtn").getAttribute("aria-controls"), "completionPanel");
+  assert.equal(await id("reportExportBtn").textContent(), "Continue to Export & Lock");
+  assert.ok(await id("reportExportBtn").evaluate(button =>
+    button.getBoundingClientRect().top >= document.getElementById("finalReport").getBoundingClientRect().bottom));
+  await click("reportExportBtn");
+  assert.ok(await id("finalExportBtn").isVisible());
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  assert.ok(await id("finishDownloadBtn").isVisible());
+  assert.ok(await id("finishClearBtn").isHidden());
+  assert.equal(await id("reportExportBtn").textContent(), "Open Export & Lock");
+  await id("completionPanel").locator(":scope > summary").click();
+  assert.ok(await id("unlockBtn").isHidden());
+  assert.ok(await id("finishClearDetails").isVisible());
+  await click("entryUnlockBtn");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "unlockBtn");
+  await click("unlockBtn");
+  assert.ok(await id("addBtn").isEnabled());
+});
+
+test("Big Entry keeps initials, notes and camera accessible without rebuilding the hidden review list", async t => {
+  const { page, id, click, expand, add, cloud, codes } = await setup(t, {
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true
+  });
+  await add("D10001");
+  await expand("activeEntriesDetails");
+  await id("list").locator(".row").waitFor();
+  await page.evaluate(() => { window.beforeScanRow = list.firstElementChild; });
+  await click("entryModeBtn");
+  await id("employeeInitials").fill("QA");
+  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Latch");
+  const checkScanPosition = async () => {
+    const notes = await id("entryNotes").boundingBox();
+    const recent = await id("recentEntriesDetails").boundingBox();
+    assert.equal(await id("recentEntriesDetails").evaluate(el => el.previousElementSibling.id), "entryNotes");
+    assert.ok(notes && recent && notes.y + notes.height <= recent.y);
+    const attachment = await id("chooseUnitPhotoBtn").boundingBox();
+    for (const key of ["scanContainerOcrBtn", "chooseContainerOcrPhotoBtn"]) {
+      const button = id(key);
+      assert.ok(await button.isEnabled());
+      const box = await button.boundingBox();
+      assert.ok(box && box.y >= attachment.y + attachment.height && box.y + box.height <= notes.y);
+    }
+  };
+  await checkScanPosition();
+  await page.context().setOffline(true);
+  await add("D10002");
+  assert.match(await id("pendingScanStatus").textContent(), /Offline.*2 scans on device/);
+  assert.ok(await page.evaluate(() => list.firstElementChild === window.beforeScanRow));
+  await click("entryModeBtn");
+  await checkScanPosition();
+  assert.deepEqual(await codes(), ["D10001", "D10002"]);
+  assert.deepEqual(await page.evaluate(() => [entries.at(-1).notes, entries.at(-1).initials]), ["LATCH", "QA"]);
+  await id("list").getByText("D10002", { exact: true }).waitFor();
+  assert.deepEqual(cloud.calls, []);
+});
+
+for (const big of [false, true]) {
+  test(`Last 10 Entries edits and takes a picture for the selected row in ${big ? "Big Entry" : "regular"} mode`, async t => {
+    const { page, id, click, expand, add, cloud, download } = await setup(t, big
+      ? { isMobile: true, hasTouch: true }
+      : { viewport: { width: 1024, height: 820 } });
+    if (big) await click("entryModeBtn");
+    for (const code of ["D37101", "D37102", "D37103"]) await add(code);
+    await id("containerInput").fill("D37104");
+    await id("notesInput").fill("Next draft");
+    await expand("recentEntriesDetails");
+    const recent = id("recentEntriesList");
+    const row = code => recent.locator(".recent-item").filter({ has: page.locator(".recent-code", { hasText: code }) });
+    const action = (code, label) => row(code).locator("button").filter({ hasText: label });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+    assert.equal(await recent.locator(".recent-item").count(), 3);
+    await action("D37102", /^Edit$/i).click();
+    assert.ok(await id("editPanel").isVisible());
+    assert.equal(await id("editCode").inputValue(), "D37102");
+    assert.equal(await id("entryModeBtn").getAttribute("aria-pressed"), String(big));
+    assert.ok(await fits());
+    await id("editCode").fill("D37122");
+    await id("editNotes").fill("Inspect seal");
+    await click("saveEditBtn");
+    assert.ok(await id("editPanel").isHidden());
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"), action("D37122", /^Take Picture$/i).click()
+    ]);
+    assert.equal(await chooser.element().getAttribute("id"), "unitPhotoInput");
+    const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+    await chooser.setFiles({ name: "unit.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+    await page.waitForFunction(() => !pendingPhotoTarget && !attachingPhoto && !auditWritePending);
+    const photo = await page.evaluate(() => entries[1].photoDataUrl);
+    assert.match(photo, /^data:image\/jpeg;base64,/);
+    assert.ok(await fits());
+    cloud.cancel = true;
+    await action("D37122", /^Replace Picture$/i).click();
+    assert.match(cloud.lastConfirmation, /D37122/);
+    cloud.cancel = false;
+    await action("D37103", /^Edit$/i).click();
+    await id("editNotes").fill("Discard");
+    await click("cancelEditBtn");
+    assert.ok(await row("D37103").isVisible());
+    assert.equal(await id("entryModeBtn").getAttribute("aria-pressed"), String(big));
+    await page.reload();
+    await page.waitForFunction(() => auditStorageReady);
+    assert.deepEqual(await page.evaluate(() => entries.map(e => [e.code, e.notes, e.photoDataUrl || ""])), [
+      ["D37101", "", ""], ["D37122", "INSPECT SEAL", photo], ["D37103", "", ""]
+    ]);
+    assert.equal(await id("containerInput").inputValue(), "D37104");
+    assert.equal(await id("notesInput").inputValue(), "NEXT DRAFT");
+    assert.deepEqual(cloud.calls, []);
+    if (!big) {
+      await download("finalExportBtn");
+      await page.waitForFunction(() => editLocked && !exportInProgress);
+      await expand("containerEntryDetails");
+      await expand("recentEntriesDetails");
+      assert.ok(await action("D37122", /^Edit$/i).isDisabled());
+      assert.ok(await action("D37122", /^Replace Picture$/i).isDisabled());
+      assert.ok(await action("D37103", /^Take Picture$/i).isDisabled());
+    }
+  });
+}
+
+test("Container Entry comes immediately before Inventory Review and both can stay open", async t => {
   const { page, id, click, expand } = await setup(t);
   await expand("containerEntryDetails");
   await expand("inventoryAuditDetails");
@@ -659,6 +1693,8 @@ test("a first-time user can scan without a list, review a saved entry, and safel
   await click("guideNextBtn");
   assert.ok(await id("cloudPreset").isVisible());
   const lockedClear = page.getByRole("button", { name: "Clear Completed Audit (If Needed)", exact: true });
+  assert.ok(await id("finalReport").isHidden());
+  assert.ok(await id("finalExportBtn").isHidden());
   assert.ok(await lockedClear.isVisible());
   assert.ok(await lockedClear.isDisabled());
   assert.equal(await id("finishClearHint").innerText(), "Available after Final Export + Lock.");
@@ -683,13 +1719,21 @@ test("a first-time user can scan without a list, review a saved entry, and safel
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked && !exportInProgress);
   assert.ok(await id("finishClearLocked").isHidden());
-  assert.ok(await page.locator(".audit-final-export #finishClearDetails").isVisible());
+  assert.ok(await id("finishClearDetails").isVisible());
   assert.ok(await id("finishClearBtn").isHidden());
   await click("guideNextBtn");
   assert.equal(await page.evaluate(() => document.activeElement.id), "completionTitle");
   await expand("finishClearDetails");
-  assert.ok(await id("finishClearBtn").isEnabled());
+  assert.ok(await id("finishClearBtn").isDisabled());
+  assert.ok(await id("finishConfirm").isDisabled());
+  await verifyLockedBackup(page, id, await download("finishDownloadBtn"));
+  await id("reportDetails").locator(":scope > summary").click();
+  assert.ok(await id("finalReport").isHidden());
+  assert.ok(await id("finishConfirm").isVisible());
+  await id("finishConfirm").fill("FINISH");
+  assert.ok(await id("finishClearBtn").isDisabled());
   await id("finishConfirm").fill("FINISHED");
+  assert.ok(await id("finishClearBtn").isEnabled());
   await click("unlockBtn");
   assert.ok(await lockedClear.isVisible());
   assert.ok(await lockedClear.isDisabled());
@@ -924,6 +1968,7 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
       name: "SiteLink.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\n" + csv)
     });
     await computer.page.waitForFunction(n => occupiedMaster.codes.length === n && !auditWritePending, count);
+    assert.equal(await computer.id("listTotalMetric").textContent(), String(count));
     await computer.click("sendListBtn");
     assert.equal(rows.get(key).payload.occupiedMaster.codes.length, count);
   }
@@ -935,7 +1980,9 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
   await phone.expand("containerEntryDetails");
   await phone.id("notesInput").fill("Check seal");
   await phone.add("D12345");
+  assert.equal(await phone.id("listTotalMetric").textContent(), "—");
   await phone.click("loadListBtn");
+  assert.equal(await phone.id("listTotalMetric").textContent(), "1");
   assert.deepEqual(await phone.codes(), ["D12345"]);
   assert.ok(await phone.id("startScanningBtn").isVisible());
   assert.equal(await phone.page.evaluate(() => occupiedMaster.items.length), 1);
@@ -958,16 +2005,80 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
   phone.cloud.cancel = true;
   await phone.click("loadListBtn");
   assert.equal(await phone.page.evaluate(() => occupiedMaster.codes.length), 1);
+  assert.equal(await phone.id("listTotalMetric").textContent(), "1");
   phone.cloud.cancel = false;
   await phone.click("loadListBtn");
+  assert.equal(await phone.id("listTotalMetric").textContent(), "2");
+  assert.equal(await phone.id("count").textContent(), "1");
   assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D12345", "D12346"]);
   assert.deepEqual(await phone.page.evaluate(() => entries), progress.payload.entries);
   assert.equal(await phone.id("cloudSaveBadge").innerText(), "SAVED ON DEVICE · CLOUD SAVE NEEDED");
   await phone.id("cloudPreset").selectOption("tampa_vacant");
   await phone.click("loadListBtn");
   assert.deepEqual(requests.at(-1).syncKeys, ["TAMPA_VACANT_UNIT_AUDIT"]);
+  assert.equal(await phone.id("listTotalMetric").textContent(), "—");
   assert.equal(await phone.page.evaluate(() => occupiedMaster.codes.length), 0);
   assert.ok(await phone.id("listUpdate").isHidden());
+});
+
+test("older cloud lists with three size headings can be reviewed, loaded and replaced without touching scans", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const phone = await setup(t, { isMobile: true, hasTouch: true });
+  const pc = await setup(t, { viewport: { width: 1200, height: 850 } });
+  pc.cloud.handler = phone.cloud.handler = db.handle;
+  const codes = ["000008","000012","000016", ...Array.from({ length: 275 }, (_, i) => "D" + (10000 + i))];
+  const master = { fileName: "OLD.CSV", importedAt: "2026-07-01T14:00:00.000Z", codes,
+    items: codes.map(code => ({ code, type: "12 FT", rawType: "12" })), rawRows: [["Unit","Size"], ["000008",8]] };
+  const key = "TAMPA_MONTHLY_AUDIT";
+  const old = { sync_key: key, updated_at: master.importedAt,
+    payload: { syncType: "monthlyOccupiedList", occupiedMaster: master } };
+  db.secure.set(key, structuredClone(old));
+  await phone.add("D10002");
+  await phone.click("saveCloudBtn");
+  const scans = structuredClone(db.secure.get(key + "_FULL_AUDIT"));
+  assert.equal(scans.payload.entries[0].code, "D10002");
+  phone.cloud.cancel = true;
+  await phone.click("loadListBtn");
+  assert.match(phone.cloud.lastConfirmation, /0 → 275.*excludes size rows 000008, 000012 and 000016/s);
+  assert.equal(await phone.id("listTotalMetric").textContent(), "—");
+  phone.cloud.cancel = false;
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("listTotalMetric").textContent(), "275");
+  assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), codes.slice(3));
+  assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.rawRows), master.rawRows);
+  assert.deepEqual(await phone.codes(), ["D10002"]);
+  assert.deepEqual(db.secure.get(key), old);
+  await pc.id("occupiedFileInput").setInputFiles({ name: "new.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Unit Number,Unit Size\nD10002,12\nD10007,16\n") });
+  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  pc.cloud.cancel = true;
+  await pc.click("sendListBtn");
+  assert.match(pc.cloud.lastConfirmation, /275 containers.*excludes size rows.*2 containers/s);
+  assert.deepEqual(db.secure.get(key), old);
+  pc.cloud.cancel = false;
+  await pc.click("sendListBtn");
+  await phone.click("loadListBtn");
+  assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10002", "D10007"]);
+  assert.deepEqual(await phone.codes(), ["D10002"]);
+  assert.deepEqual(db.secure.get(key + "_FULL_AUDIT"), scans);
+
+  // The exception is limited to the unversioned list with all three headings in both arrays.
+  for (const kind of ["partial", "mismatch", "duplicate", "modern", "no containers"]) {
+    const bad = structuredClone(old);
+    const list = bad.payload.occupiedMaster;
+    if (kind === "partial") { list.codes.shift(); list.items.shift(); }
+    if (kind === "mismatch") list.items.pop();
+    if (kind === "duplicate") { list.codes.push("000012"); list.items.push(list.items[1]); }
+    if (kind === "modern") Object.assign(bad.payload, { listVersion: 1, auditPreset: "tampa" });
+    if (kind === "no containers") { list.codes.length = 3; list.items.length = 3; }
+    db.secure.set(key, bad);
+    await phone.click("loadListBtn");
+    assert.match(await phone.id("listTransferStatus").textContent(), /transfer failed/i, kind);
+    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10002", "D10007"]);
+    assert.deepEqual(await phone.codes(), ["D10002"]);
+  }
 });
 
 test("mismatched or delayed SiteLink loads cannot replace local work", async t => {
@@ -1028,7 +2139,65 @@ test("incomplete portable files and cloud rows cannot replace scans with invente
   });
   await page.waitForFunction(() => /import preview failed.*missing/i.test(selectedFileInfo.textContent));
   assert.ok(await id("applyImportBtn").isDisabled());
+  await page.evaluate(() => render());
+  assert.match(await id("selectedFileInfo").textContent(), /import preview failed.*missing/i);
+  await click("clearFileBtn");
+  assert.match(await id("selectedFileInfo").textContent(), /no import file selected/i);
+  assert.ok(await id("clearFileBtn").isHidden());
   assert.deepEqual(await page.evaluate(() => entries), saved);
+});
+
+test("unsafe entry counters cannot make a restored audit unreadable after restart", async t => {
+  const { page, add, codes, id, expand, click } = await setup(t);
+  await add("D12345");
+  for (const field of ["nextSequence", "duplicateBlocks", "sequence"]) {
+    const rejected = await page.evaluate(async field => {
+      const data = structuredClone(makePortableAuditBackup());
+      data.entries[0].code = "D12346";
+      if (field === "sequence") data.entries[0].sequence = Number.MAX_SAFE_INTEGER - 1;
+      else data[field] = Number.MAX_SAFE_INTEGER;
+      const settings = cloudSettings();
+      const key = fullAuditCloudSyncName(settings);
+      const row = { sync_key: key, updated_at: data.exportedAt, payload: data };
+      const attempts = await Promise.allSettled([
+        readImportFile(new File([JSON.stringify(data)], "bad.json")),
+        Promise.resolve().then(() => validatedCloudData(row, settings, key))
+      ]);
+      delete data.backupType;
+      delete data.backupFormatVersion;
+      data.recoveryPresetKey = selectedCloudPresetKey();
+      if (!await appendAuditRecoveryCopy(data.recoveryPresetKey, data)) throw new Error("Fixture failed");
+      renderRecoveryStatus();
+      return attempts.map(item => item.status);
+    }, field);
+    assert.deepEqual(rejected, ["rejected", "rejected"], field);
+    await expand("auditBackupDetails");
+    await expand("deviceRecoveryDetails");
+    await click("restoreLastChangeBtn");
+    assert.match(await id("localRecoveryStatus").textContent(), /could not be restored/i);
+    assert.deepEqual(await codes(), ["D12345"]);
+  }
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.ok(await id("auditDamagePanel").isHidden());
+  await add("D12347");
+  assert.deepEqual(await codes(), ["D12345", "D12347"]);
+});
+
+test("unsupported stored inspections cannot replace a cloud audit or lock editing", async t => {
+  const { page, cloud, id, click, add, expand } = await setup(t);
+  await add("D12345");
+  await page.evaluate(() => { entries[0].size = "20 ft"; render(); });
+  await click("saveCloudBtn");
+  assert.ok(!cloud.row);
+  assert.match(await id("cloudSyncStatus").textContent(), /check the size.*D12345/i);
+  await expand("completionPanel");
+  await click("finalExportBtn");
+  assert.match(await id("auditExportStatus").textContent(), /check the size.*D12345/i);
+  assert.equal(await page.evaluate(() => editLocked), false);
+  await page.evaluate(() => { entries[0].size = "12 ft"; render(); });
+  await click("saveCloudBtn");
+  assert.equal(cloud.row.payload.entries[0].size, "12 ft");
 });
 
 test("unmarked legacy backups still read older entry fields, but partial format markers fail", async t => {
@@ -1146,6 +2315,8 @@ test("a 1,500-container audit survives repeated save taps, a backup and a fresh 
   assert.equal((await phone.codes()).length, 1499);
   await phone.click("phoneViewBtn");
   await phone.click("entryModeBtn");
+  assert.equal(await phone.id("listTotalMetric").innerText(), "1500");
+  assert.equal(await phone.id("count").innerText(), "1499");
   await phone.id("containerInput").fill(numbers.at(-1));
   await phone.page.evaluate(() => {
     for (let tap = 0; tap < 5; tap++) addBtn.click();
@@ -1154,18 +2325,134 @@ test("a 1,500-container audit survives repeated save taps, a backup and a fresh 
   assert.deepEqual(await phone.codes(), numbers);
   assert.equal(await phone.page.evaluate(() => nextSequence), 1501);
   await phone.click("entryModeBtn");
+  await phone.expand("activeEntriesDetails");
+  await phone.id("listPages").waitFor();
+  assert.equal(await phone.id("list").locator(".row").count(), 50);
+  await phone.page.getByRole("button", { name: "Next active entries" }).click();
+  assert.match(await phone.id("listPages").innerText(), /51–100 of 1500/);
+  await phone.id("listSearch").fill(numbers[0]);
+  assert.equal(await phone.id("list").locator(".row").count(), 1);
+  assert.equal(await phone.id("list").locator(".code").innerText(), numbers[0]);
+  await phone.id("listSearch").fill("X99999");
+  assert.equal(await phone.id("list").locator(".row").count(), 0);
+  assert.match(await phone.id("listPages").textContent(), /No matching containers/);
   const backup = await phone.download("downloadFullAuditBackupBtn");
   await restore(tablet, backup);
   await tablet.page.reload();
   await tablet.page.waitForFunction(() => auditStorageReady);
   assert.deepEqual(await tablet.codes(), numbers);
   assert.deepEqual(await tablet.page.evaluate(() => occupiedMaster.codes), numbers);
+  assert.equal(await tablet.id("listTotalMetric").textContent(), "1500");
   const expected = JSON.parse(backup).entries;
   assert.deepEqual(await tablet.page.evaluate(() => entries), expected);
   assert.equal(expected[1498].notes, "CHECK D11498");
   assert.equal(expected[1499].notes, "");
   assert.deepEqual(phone.cloud.calls, []);
   assert.deepEqual(tablet.cloud.calls, []);
+});
+
+test("clear requires the complete locked backup, even after cancellation, reselection or a stale read", async t => {
+  const { page, add, click, id, expand, codes, download, cloud } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await add("D12345");
+  await page.evaluate(async () => {
+    entries[0].photoDataUrl = document.createElement("canvas").toDataURL();
+    deletedEntries.push({ ...entries[0], sequence: 2, code: "D12346", deletedAt: new Date().toISOString() });
+    nextSequence = 3;
+    await saveEntries();
+  });
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  assert.ok(await id("finishConfirm").isDisabled());
+  await page.evaluate(() => {
+    finishConfirm.value = "FINISHED";
+    return clearFinishedList();
+  });
+  assert.deepEqual(await codes(), ["D12345"]);
+  const choose = buffer => id("finishVerifyFile").setInputFiles({ name: "audit.json", mimeType: "application/json", buffer });
+  const invalid = [Buffer.from("{"), Buffer.from("null")];
+  for (const modify of [
+    file => file.auditPreset = file.auditPreset === "tampa" ? "tampa_vacant" : "tampa",
+    file => file.editLocked = false,
+    file => file.finalExportSignature = "",
+    file => file.entries[0].notes = "CHANGED",
+    file => file.deletedEntries = [],
+    file => file.entries[0].photoDataUrl = file.entries[0].photoDataUrl.replace("iVBOR", "aVBOR"),
+    file => file.occupiedMaster.rawRows[0][0] = "CHANGED",
+    file => file.duplicateBlocks++,
+    file => delete file.backupType,
+    file => file.exportedAt = ""
+  ]) {
+    const file = JSON.parse(backup);
+    modify(file);
+    invalid.push(Buffer.from(JSON.stringify(file)));
+  }
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  for (const buffer of invalid) {
+    await choose(buffer);
+    await page.waitForFunction(() => /could not verify|doesn’t match/i.test(finishFeedback.textContent));
+    assert.ok(await id("finishConfirm").isDisabled());
+    assert.equal(await id("finishConfirm").inputValue(), "");
+    assert.ok(await id("finishClearBtn").isDisabled());
+  }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  cloud.cancel = true;
+  await click("finishClearBtn");
+  assert.match(cloud.lastConfirmation, /1 active and 1 deleted/i);
+  assert.ok(await id("finishConfirm").isDisabled());
+  assert.deepEqual(await codes(), ["D12345"]);
+  await page.evaluate(() => {
+    const read = readFileAsText;
+    readFileAsText = file => {
+      readFileAsText = read;
+      return new Promise(resolve => window.resumeRead = async () => resolve(await read(file)));
+    };
+  });
+  await choose(backup);
+  await page.waitForFunction(() => window.resumeRead);
+  await choose(invalid[0]);
+  await page.waitForFunction(() => /could not verify/i.test(finishFeedback.textContent));
+  await page.evaluate(() => window.resumeRead());
+  assert.ok(await id("finishConfirm").isDisabled());
+  assert.match(await id("finishFeedback").textContent(), /could not verify/i);
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  await id("finishVerifyFile").dispatchEvent("cancel");
+  assert.ok(await id("finishConfirm").isDisabled());
+  await verifyLockedBackup(page, id, backup);
+  await id("finishClearDetails").locator("summary").click();
+  await page.waitForFunction(() => finishConfirm.disabled);
+  await expand("finishClearDetails");
+  assert.ok(await id("finishConfirm").isDisabled());
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  cloud.cancel = false;
+  await page.evaluate(() => {
+    const saveCopy = saveRecoverySnapshot;
+    saveRecoverySnapshot = async () => {
+      saveRecoverySnapshot = saveCopy;
+      return false;
+    };
+  });
+  await click("finishClearBtn");
+  assert.match(await id("finishFeedback").textContent(), /could not save a recovery copy/i);
+  assert.deepEqual(await codes(), ["D12345"]);
+  await verifyLockedBackup(page, id, backup);
+  await id("finishConfirm").fill("FINISHED");
+  await page.evaluate(() => { occupiedMaster.rawRows[0][0] = "CHANGED"; });
+  await click("finishClearBtn");
+  assert.ok(await id("finishConfirm").isDisabled());
+  assert.deepEqual(await codes(), ["D12345"]);
+  assert.equal(await page.evaluate(() => deletedEntries.length), 1);
+  assert.deepEqual(cloud.calls, []);
 });
 
 test("the newest pre-clear recovery is offered and portable JSON restores the uploaded list", async t => {
@@ -1180,7 +2467,12 @@ test("the newest pre-clear recovery is offered and portable JSON restores the up
   const backup = await download("downloadFullAuditBackupBtn");
   await download("finalExportBtn");
   await page.waitForFunction(() => editLocked);
-  await page.locator(".finish-clear > summary").click();
+  await expand("finishClearDetails");
+  await verifyLockedBackup(page, id, await download("downloadFullAuditBackupBtn"));
+  await id("completionPanel").locator(":scope > summary").click();
+  assert.ok(await id("finalReport").isHidden());
+  assert.ok(await id("finalExportBtn").isHidden());
+  assert.ok(await id("finishConfirm").isEnabled());
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
   await page.waitForFunction(() => !editLocked && !auditWritePending);
@@ -1188,17 +2480,24 @@ test("the newest pre-clear recovery is offered and portable JSON restores the up
   assert.ok(await id("finishClearLocked").isVisible());
   assert.ok(await id("finishClearLocked").isDisabled());
   assert.ok(await id("finishClearDetails").isHidden());
-  assert.match(await id("auditExportStatus").textContent(), /entries cleared/i);
+  assert.ok(await id("finishResult").isVisible());
+  assert.match(await id("finishResult").textContent(), /entries cleared/i);
+  assert.equal(await id("listTotalMetric").textContent(), "1");
   await expand("deviceRecoveryDetails");
   assert.match(await id("localRecoverySelect").evaluate(el => el.selectedOptions[0].textContent), /BEFORE FINISHED LIST CLEAR/);
   await click("restoreLastChangeBtn");
   assert.deepEqual(await codes(), ["D12345"]);
+  await expand("completionPanel");
   await click("unlockBtn");
+  await expand("listOptions");
   await click("clearOccupiedListBtn");
+  assert.equal(await id("listTotalMetric").textContent(), "—");
+  assert.equal(await id("count").textContent(), "1");
   await click("toggleImportPanelBtn");
   await id("backupFileInput").setInputFiles({ name: "audit.json", mimeType: "application/json", buffer: backup });
   await click("applyImportBtn");
   await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  assert.equal(await id("listTotalMetric").textContent(), "1");
   assert.deepEqual(await codes(), ["D12345"]);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
@@ -1276,14 +2575,27 @@ test("a second row action cannot replace an open edit or redirect a pending dele
   assert.deepEqual(await page.evaluate(() => deletedEntries.map(item => item.code)), ["D12346"]);
 });
 
-test("the empty comparison points to the list action available in the selected view", async t => {
-  const { id, expand, click } = await setup(t, { isMobile: true, hasTouch: true });
+test("the empty comparison shows one setup hint and leaves setup navigation in Start Here", async t => {
+  const { id, expand, click, page, cloud } = await setup(t, { isMobile: true, hasTouch: true });
   await expand("inventoryAuditDetails");
-  assert.match(await id("occupiedStatus").textContent(), /Get List from Computer/);
-  assert.ok(await id("loadListBtn").isVisible());
+  async function checkView(hint, target) {
+    const status = id("occupiedStatus");
+    assert.ok(await status.isVisible());
+    assert.match(await status.textContent(), /Audit Setup/i);
+    assert.match(await status.textContent(), hint);
+    for (const key of ["occupiedAuditText", "reviewHelp", "reviewEntriesBtn"]) {
+      assert.ok(await id(key).isHidden(), key);
+    }
+    assert.ok(await id("inventoryAuditDetails").locator(".review-next").isHidden());
+    await page.locator("#auditDocumentDetails > summary").click();
+    await click("guideNextBtn");
+    assert.equal(await page.evaluate(() => document.activeElement.id), target);
+    assert.ok(await id(target).isVisible());
+  }
+  await checkView(/Get List from Computer/, "loadListBtn");
   await click("switchDeviceBtn");
-  assert.match(await id("occupiedStatus").textContent(), /Choose SiteLink File/);
-  assert.ok(await id("chooseOccupiedFileBtn").isVisible());
+  await checkView(/Choose SiteLink File/, "chooseOccupiedFileBtn");
+  assert.deepEqual(cloud.calls, []);
 });
 
 test("reports identify the audit and session, and old and new deletion columns round-trip", async t => {
@@ -1298,6 +2610,7 @@ test("reports identify the audit and session, and old and new deletion columns r
   await expand("reportDetails");
   await page.waitForFunction(() => document.getElementById("finalReport").textContent.length > 0);
   assert.match(await id("finalReport").textContent(), /Tampa Vacant Unit Audit.*WEST LOT/is);
+  await click("reportExportBtn");
   const [file] = await Promise.all([page.waitForEvent("download"), click("finalExportBtn")]);
   assert.match(file.suggestedFilename(), /WEST_LOT_tampa_vacant_FINAL_.*\.xlsx/i);
   const exported = await page.evaluate(bytes => {
@@ -1380,6 +2693,80 @@ test("full audit imports reject duplicate inventory numbers after normalization"
   assert.deepEqual(await codes(), ["D12345"]);
 });
 
+test("spreadsheet entry imports reject inventory lists and incomplete inspections without changing saved scans", async t => {
+  const { page, id, expand, add, click, codes } = await setup(t);
+  await add("D12345");
+  await expand("auditBackupDetails");
+  await click("toggleImportPanelBtn");
+  await click("switchImportBtn");
+  const csv = text => id("backupFileInput").setInputFiles({ name: "scan.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
+  const header = "Container Number,Container Size,Container Condition,Container Status,Date/Time Entered";
+  const scan = "D12346,16 ft,Bad,Flat,2026-01-01";
+  await csv("Container Number\nD12346\nD12347");
+  await page.waitForFunction(() => /choose sitelink file/i.test(selectedFileInfo.textContent));
+  assert.ok(await id("applyImportBtn").isDisabled());
+  const workbook = await page.evaluate(() => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Container Number", "Container Size"], ["D12346", 16]]), "List");
+    return XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+  });
+  await id("backupFileInput").setInputFiles({ name: "list.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(workbook, "base64") });
+  await page.waitForFunction(() => /Missing Container Condition/.test(selectedFileInfo.textContent));
+  assert.ok(await id("applyImportBtn").isDisabled());
+  for (let index = 1; index < 5; index++) {
+    const row = scan.replace("D12346", "D12347").split(",");
+    row[index] = " ";
+    await csv([header, scan, row.join(",")].join("\n"));
+    await page.waitForFunction(key => selectedFileInfo.textContent.includes("Missing " + key + "."), header.split(",")[index]);
+    assert.ok(await id("applyImportBtn").isDisabled());
+  }
+  assert.deepEqual(await codes(), ["D12345"]);
+  await csv(header + "\n" + scan);
+  await page.waitForFunction(() => pendingImport?.canApply);
+  await click("applyImportBtn");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D12345", "D12346"]);
+  assert.deepEqual(await page.evaluate(() => {
+    const row = entries[1];
+    return [row.size, row.condition, row.status, row.timestamp];
+  }), ["16 ft", "Bad", "Flat", "2026-01-01"]);
+});
+
+test("date-only CSV scans keep their calendar day in Eastern time in reports and exports", async t => {
+  const { page, id, expand, click } = await setup(t, { timezoneId: "America/New_York", locale: "en-US" });
+  await expand("auditBackupDetails");
+  await click("toggleImportPanelBtn");
+  await click("switchImportBtn");
+  // The file supplies calendar dates in winter and summer, with no time or UTC offset.
+  await id("backupFileInput").setInputFiles({
+    name: "dates.csv", mimeType: "text/csv",
+    buffer: Buffer.from([
+      "Container Number,Container Size,Container Condition,Container Status,Date/Time Entered",
+      "D12345,16 ft,Good,Built,2026-01-01",
+      "D12346,12 ft,Bad,Flat,2026-08-23"
+    ].join("\n"))
+  });
+  await page.waitForFunction(() => pendingImport?.canApply);
+  await click("applyImportBtn");
+  const result = await page.evaluate(() => {
+    const sheet = buildAuditWorkbook().Sheets["Scanned Units"];
+    const instant = "2026-01-01T00:00:00.000Z";
+    return {
+      report: buildReportText(), short: entries.map(entry => formatShortTime(entry.timestamp)),
+      csv: activeCsvRows().slice(1).map(row => row[9]), excel: [sheet.K2.v, sheet.K3.v],
+      instant: formatLocalTime(instant), local: new Date(2025, 11, 31, 19).toLocaleString()
+    };
+  });
+  const dates = ["2026-01-01", "2026-08-23"];
+  assert.match(result.report, /First Entry: 2026-01-01\nLast Entry: 2026-08-23\n/);
+  assert.deepEqual(result.short, dates);
+  assert.deepEqual(result.csv, dates);
+  assert.deepEqual(result.excel, dates);
+  assert.equal(result.instant, result.local, "Timestamps with a UTC offset still convert to Eastern time");
+});
+
 test("standalone deleted sheets stay deleted in CSV and Excel and ambiguous rows are blocked", async t => {
   const { page, id, add, codes, expand, click } = await setup(t);
   await add("D12345");
@@ -1414,3 +2801,290 @@ test("standalone deleted sheets stay deleted in CSV and Excel and ambiguous rows
     ["D12347", "2026-01-01", "2026-01-02", "Deleted Individually"]
   ]);
 });
+
+for (const source of ["JSON backup", "device recovery copy"]) {
+  test(`restoring a ${source} cannot silently overwrite the last cloud save, even after reopening`, async t => {
+    const { page, cloud, add, codes, expand, click, download, id } = await setup(t);
+    cloud.checkRevision = true;
+    await add("D12345");
+    await expand("auditBackupDetails");
+    let backup;
+    if (source === "JSON backup") {
+      backup = await download("downloadFullAuditBackupBtn");
+    } else {
+      await expand("deviceRecoveryDetails");
+      await click("saveRecoveryCopyBtn");
+    }
+    await add("D12346");
+    await click("saveCloudBtn");
+    const cloudCodes = () => cloud.row.payload.entries.map(row => row.code);
+    assert.deepEqual(cloudCodes(), ["D12345", "D12346"]);
+    if (backup) {
+      await click("toggleImportPanelBtn");
+      await id("backupFileInput").setInputFiles({ name: "older.json", mimeType: "application/json", buffer: backup });
+      await page.waitForFunction(() => pendingImport?.canApply);
+      await click("applyImportBtn");
+    } else {
+      await click("restoreLastChangeBtn");
+    }
+    assert.deepEqual(await codes(), ["D12345"]);
+    assert.deepEqual(cloud.calls, ["save"]);
+    for (const reopen of [false, true]) {
+      if (reopen) {
+        await page.reload();
+        await page.waitForFunction(() => auditStorageReady);
+        await expand("auditDocumentDetails");
+      }
+      cloud.overwritePrompt = "";
+      await click("saveCloudBtn");
+      assert.match(cloud.overwritePrompt, /OVERWRITE/);
+      assert.deepEqual(cloudCodes(), ["D12345", "D12346"]);
+      assert.deepEqual(await codes(), ["D12345"]);
+    }
+    cloud.allowOverwrite = true;
+    await click("saveCloudBtn");
+    assert.deepEqual(cloudCodes(), ["D12345"]);
+    assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+  });
+}
+
+for (const readable of [true, false]) {
+  test("Excel export of a restored photo " + (readable ? "converts GIF without changing the backup" : "stops before locking on unreadable data"), async t => {
+    const { page, id, add, expand, click, download, cloud } = await setup(t);
+    await add("D42101");
+    await add("D42102");
+    await expand("auditBackupDetails");
+    const backup = JSON.parse(await download("downloadFullAuditBackupBtn"));
+    const png = await page.evaluate(() => document.createElement("canvas").toDataURL());
+    const gif = "data:image/gif;base64," + (readable ? "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" : "AA==");
+    backup.entries[0].photoDataUrl = png;
+    backup.entries[1].photoDataUrl = gif;
+    await click("toggleImportPanelBtn");
+    await id("backupFileInput").setInputFiles({
+      name: "photos.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup))
+    });
+    await page.waitForFunction(() => pendingImport?.canApply);
+    await click("applyImportBtn");
+    await page.waitForFunction(() => !pendingImport && !auditWritePending);
+    if (readable) {
+      const bytes = await download("finalExportBtn");
+      await page.waitForFunction(() => editLocked && !exportInProgress);
+      const media = await page.evaluate(async file => {
+        const zip = await JSZip.loadAsync(file, { base64: true });
+        const images = zip.file(/^xl\/media\/inventory-photo-/);
+        return Promise.all(images.map(image => image.async("base64")));
+      }, bytes.toString("base64"));
+      assert.equal(media.length, 2);
+      assert.equal(media[0], png.split(",")[1]);
+      assert.match(media[1], /^\/9j\//);
+    } else {
+      const downloads = [];
+      page.on("download", file => downloads.push(file.suggestedFilename()));
+      await expand("completionPanel");
+      await click("finalExportBtn");
+      await page.waitForFunction(() => !exportInProgress);
+      assert.match(await id("auditExportStatus").innerText(), /could not read or convert.*D42102/i);
+      assert.equal(await page.evaluate(() => editLocked), false);
+      assert.ok(await id("finalExportBtn").isEnabled());
+      assert.deepEqual(downloads, []);
+    }
+    await expand("auditDocumentDetails");
+    await expand("auditBackupDetails");
+    const after = JSON.parse(await download("downloadFullAuditBackupBtn"));
+    assert.deepEqual(after.entries.map(row => row.photoDataUrl), [png, gif]);
+    assert.deepEqual(cloud.calls, []);
+  });
+}
+
+test("a locked ZM audit with no source size still verifies after reopening and transferring", async t => {
+  const { page, id, expand, add, download } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "unit-numbers.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number\nZM1234\nD12345\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  await add("D12345");
+  await download("finalExportBtn");
+  await page.waitForFunction(() => editLocked && !exportInProgress);
+  await expand("finishClearDetails");
+  const backup = await download("finishDownloadBtn");
+  const original = JSON.parse(backup).occupiedMaster;
+  assert.deepEqual(original.items[1], { code: "ZM1234", type: "ZM", rawType: "" });
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await expand("auditDocumentDetails");
+  await expand("finishClearDetails");
+  assert.deepEqual(await page.evaluate(() => occupiedMaster), original);
+  await verifyLockedBackup(page, id, backup);
+  const copies = await page.evaluate(data => {
+    const settings = cloudSettings();
+    const row = { sync_key: settings.syncName, updated_at: data.exportedAt,
+      payload: { syncType: "monthlyOccupiedList", auditPreset: settings.key, listVersion: 1, occupiedMaster: data.occupiedMaster } };
+    return [dataFromJsonBackup(data).occupiedMaster, readLegacyInventoryList(data.occupiedMaster),
+      validatedCloudData(row, settings, settings.syncName).occupiedMaster];
+  }, JSON.parse(backup));
+  for (const copy of copies) assert.deepEqual(copy, original);
+});
+
+test("duplicate scan columns cannot silently replace a container number in CSV or Excel", async t => {
+  const { page, id, expand, click, add, codes } = await setup(t);
+  await add("D12345");
+  await expand("auditBackupDetails");
+  await click("toggleImportPanelBtn");
+  await click("switchImportBtn");
+  const rows = [
+    ["Container Number", "Container Size", "Container Condition", "Container Status", "Date/Time Entered", " container NUMBER "],
+    ["D12346", "12 ft", "Good", "Built", "2026-12-12", "D12347"]
+  ];
+  const xlsx = await page.evaluate(rows => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Scanned Units");
+    return XLSX.write(wb, { type: "base64", bookType: "xlsx" });
+  }, rows);
+  for (const file of [
+    { name: "ambiguous.csv", mimeType: "text/csv", buffer: Buffer.from(rows.map(row => row.join(",")).join("\n")) },
+    { name: "ambiguous.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(xlsx, "base64") }
+  ]) {
+    await id("backupFileInput").setInputFiles(file);
+    await page.waitForFunction(() => pendingImport || /import preview failed/i.test(selectedFileInfo.textContent));
+    assert.match(await id("selectedFileInfo").textContent(), /duplicate.*container number/i);
+    assert.ok(await id("applyImportBtn").isDisabled());
+    await click("clearFileBtn");
+    assert.deepEqual(await codes(), ["D12345"]);
+  }
+});
+
+test("decimal sizes and ranges cannot create false matches from partial SiteLink lengths", async t => {
+  const { page, id, add } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "sizes.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Unit Number,Unit Size,Type\nD12345,12.8 ft,\nD12346,12-16 FT,\nD12347,8 FT / 16,Occupied 12 ft\n")
+  });
+  await page.waitForFunction(() => inventoryColumnPicker || occupiedMaster.codes.length === 3 && !auditWritePending);
+  assert.ok(await id("inventoryColumnPicker").isHidden());
+  await add("D12345");
+  await add("D12346");
+  await add("D12347");
+  assert.deepEqual(await page.evaluate(() => {
+    const sheet = buildAuditWorkbook().Sheets["Audit Comparison"];
+    return [sheet.G2.v, sheet.G3.v, sheet.G4.v, expectedOccupiedSizeForCode("D12347")];
+  }), ["SIZE NOT CHECKED", "SIZE NOT CHECKED", "MATCH", "12 ft"]);
+});
+
+test("a restored cloud history version needs a separate overwrite confirmation even after reopening", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const { page, id, add, click, expand, codes, cloud } = await setup(t);
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  cloud.handler = db.handle;
+  const current = () => db.secure.get("TAMPA_MONTHLY_AUDIT_FULL_AUDIT");
+  await add("D44001");
+  await click("saveCloudBtn");
+  await add("D44002");
+  await click("saveCloudBtn");
+  const latest = structuredClone(current());
+  assert.deepEqual(latest.payload.entries.map(entry => entry.code), ["D44001", "D44002"]);
+  await expand("auditBackupDetails");
+  await expand("cloudHistoryDetails");
+  await click("refreshCloudHistoryBtn");
+  await id("cloudHistorySelect").selectOption({ index: 1 });
+  cloud.cancel = true;
+  await click("loadCloudHistoryBtn");
+  assert.deepEqual(await codes(), ["D44001", "D44002"]);
+  assert.deepEqual(current(), latest);
+  cloud.cancel = false;
+  await click("loadCloudHistoryBtn");
+  assert.deepEqual(await codes(), ["D44001"]);
+  assert.deepEqual(current(), latest);
+  for (const reopen of [false, true]) {
+    if (reopen) {
+      await page.reload();
+      await page.waitForFunction(() => auditStorageReady);
+      await expand("auditDocumentDetails");
+      await add("D44003");
+    }
+    cloud.overwritePrompt = "";
+    await click("saveCloudBtn");
+    assert.match(cloud.overwritePrompt, /OVERWRITE/);
+    assert.deepEqual(current(), latest);
+    assert.deepEqual(await codes(), reopen ? ["D44001", "D44003"] : ["D44001"]);
+  }
+  cloud.allowOverwrite = true;
+  await click("saveCloudBtn");
+  assert.deepEqual(current().payload.entries.map(entry => entry.code), ["D44001", "D44003"]);
+  assert.equal(await id("cloudSaveBadge").textContent(), "Saved to Cloud");
+});
+
+for (const kind of ["full restore", "entries spreadsheet", "legacy list"]) {
+  test("file import controls stay busy through the safety copy and write for " + kind, async t => {
+    const { page, id, expand, click, add, codes, download, idle, cloud } = await setup(t);
+    await add("D10210");
+    await expand("auditBackupDetails");
+    const file = kind === "full restore"
+      ? { name: "audit.json", mimeType: "application/json", buffer: await download("downloadFullAuditBackupBtn") }
+      : kind === "entries spreadsheet"
+        ? { name: "entries.csv", mimeType: "text/csv", buffer: Buffer.from(
+          "Container Number,Container Size,Container Condition,Container Status,Date/Time Entered\nD10212,16 ft,Good,Built,2026-01-01") }
+        : { name: "transfer.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({
+          transferType: "monthlyOccupiedSetup", occupiedMaster: { codes: ["D10213"] }
+        })) };
+    await add("D10211");
+    await click("toggleImportPanelBtn");
+    if (kind === "entries spreadsheet") await click("switchImportBtn");
+    const preview = async () => {
+      await id("backupFileInput").setInputFiles(file);
+      await page.waitForFunction(() => pendingImport?.canApply);
+    };
+    await preview();
+    await click("cancelImportBtn");
+    assert.ok(await id("importPreviewPanel").isHidden());
+    assert.deepEqual(await codes(), ["D10210", "D10211"]);
+    await preview();
+    if (kind === "full restore") {
+      cloud.cancel = true;
+      await click("applyImportBtn");
+      cloud.cancel = false;
+      assert.deepEqual(await codes(), ["D10210", "D10211"]);
+      assert.ok(await id("cancelImportBtn").isEnabled());
+    }
+    const pauseWrite = method => page.evaluate(method => {
+      const write = inventoryStorage[method];
+      inventoryStorage[method] = (...args) => new Promise((resolve, reject) => {
+        window.releaseImportWrite = fail => {
+          inventoryStorage[method] = write;
+          delete window.releaseImportWrite;
+          if (fail) reject(new Error("No space"));
+          else resolve(write(...args));
+        };
+      });
+    }, method);
+    const busy = async () => {
+      await page.waitForFunction(() => auditWritePending && window.releaseImportWrite);
+      await page.evaluate(() => render());
+      assert.equal(await id("importPreviewPanel").getAttribute("aria-busy"), "true");
+      for (const key of ["applyImportBtn", "cancelImportBtn", "downloadBeforeImportBtn", "toggleImportPanelBtn"]) {
+        assert.ok(await id(key).isDisabled(), key);
+      }
+    };
+    await pauseWrite("appendRecoveryCopy");
+    await id("applyImportBtn").click();
+    await busy();
+    await page.evaluate(() => window.releaseImportWrite(true));
+    await idle();
+    assert.deepEqual(await codes(), ["D10210", "D10211"]);
+    assert.ok(await id("applyImportBtn").isEnabled());
+    assert.ok(await id("cancelImportBtn").isEnabled());
+    await pauseWrite("writeAudit");
+    await id("applyImportBtn").click();
+    await busy();
+    await page.evaluate(() => window.releaseImportWrite(false));
+    await idle();
+    assert.ok(await id("importPreviewPanel").isHidden());
+    assert.ok(await id("toggleImportPanelBtn").isEnabled());
+    assert.ok(await id("downloadFullAuditBackupBtn").isEnabled());
+    await page.reload();
+    await page.waitForFunction(() => auditStorageReady);
+    assert.deepEqual(await codes(), kind === "full restore" ? ["D10210"]
+      : kind === "entries spreadsheet" ? ["D10210", "D10211", "D10212"] : ["D10210", "D10211"]);
+    if (kind === "legacy list") assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["D10213"]);
+  });
+}

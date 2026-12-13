@@ -3,6 +3,8 @@ const inventoryStorage = (() => {
   const auditStoreName = "audits";
   const recoveryStoreName = "recoveryCopies";
   const recoveryLimit = 5;
+  const checkpointInterval = 25;
+  const checkpointLimit = 2;
   let database = null;
   let initialization = null;
   let cachedAudits = new Map();
@@ -168,7 +170,14 @@ const inventoryStorage = (() => {
   }
 
   function getRecoveryCopies(presetKey) {
-    return (cachedAudits.get(presetKey)?.recoveries || []).map(metadata => ({ ...metadata }));
+    const record = cachedAudits.get(presetKey);
+    return [...(record?.recoveries || []), ...(record?.checkpoints || [])]
+      .sort((a, b) => (b.revision || 0) - (a.revision || 0))
+      .map(metadata => ({ ...metadata }));
+  }
+
+  function checkpointSkipped(presetKey) {
+    return Boolean(cachedAudits.get(presetKey)?.checkpointSkipped);
   }
 
   function originalAudit(presetKey) {
@@ -201,11 +210,32 @@ const inventoryStorage = (() => {
     return true;
   }
 
-  function writeAudit(presetKey, expectedRevision, pairs) {
-    return updateAudit(presetKey, expectedRevision, [], record => ({
-      ...record,
-      values: { ...record.values, ...Object.fromEntries(pairs) }
-    }));
+  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint } = {}) {
+    // The counter shares the audit's revision, so a rejected or stale entry cannot advance it.
+    const count = (cachedAudits.get(presetKey)?.checkpointCount || 0) + 1;
+    const due = Boolean(newEntry) && count >= checkpointInterval;
+    const commit = backup => updateAudit(presetKey, expectedRevision, backup ? [recoveryStoreName] : [], (record, transaction) => {
+      record.values = { ...record.values, ...Object.fromEntries(pairs) };
+      if (resetCheckpoint || newEntry) record.checkpointCount = resetCheckpoint || due ? 0 : count;
+      if (resetCheckpoint || due) record.checkpointSkipped = due && !backup;
+      if (backup) {
+        const store = transaction.objectStore(recoveryStoreName);
+        const metadata = recoveryMetadata(backup, "automatic-" + record.revision);
+        metadata.revision = record.revision;
+        store.add(recoveryRecord(presetKey, metadata, backup));
+        record.checkpoints = [metadata, ...(record.checkpoints || [])];
+        for (const { id } of record.checkpoints.splice(checkpointLimit)) store.delete([presetKey, id]);
+      }
+      return record;
+    });
+    if (!due) return commit();
+    try {
+      return await commit(makeCheckpoint());
+    } catch {
+      // An optional copy may exceed quota even when the scan fits. An aborted transaction
+      // leaves both previous copies intact. Retry the scan alone with the same revision.
+      return commit();
+    }
   }
 
   // The raw strings and repaired values commit together. Repair archives are
@@ -223,6 +253,7 @@ const inventoryStorage = (() => {
     return updateAudit(presetKey, expectedRevision, [recoveryStoreName], (record, transaction) => {
       const store = transaction.objectStore(recoveryStoreName);
       const metadata = recoveryMetadata(backup, "revision-" + record.revision);
+      metadata.revision = record.revision;
       store.add(recoveryRecord(presetKey, metadata, backup));
       const recoveries = [metadata, ...record.recoveries];
       for (const { id } of recoveries.splice(recoveryLimit)) store.delete([presetKey, id]);
@@ -238,7 +269,7 @@ const inventoryStorage = (() => {
   }
 
   return {
-    initialize, getValue, getAuditRevision, getRecoveryCopies, writeAudit, appendRecoveryCopy,
+    initialize, getValue, getAuditRevision, getRecoveryCopies, checkpointSkipped, writeAudit, appendRecoveryCopy,
     readRecoveryCopy, originalAudit, repairAudit, latestRepairId
   };
 })();

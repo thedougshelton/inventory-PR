@@ -31,6 +31,15 @@ function layoutProblems(expectedWidth) {
   const problems = [];
   const width = document.documentElement.clientWidth;
   if (width !== expectedWidth || document.documentElement.scrollWidth > width + 1) problems.push("page width");
+  const size = document.getElementById("containerSize").getBoundingClientRect();
+  if (size.width) {
+    const [condition, status] = Array.from(document.querySelectorAll(".inspection-fields .option-grid"),
+      group => group.getBoundingClientRect());
+    if (Math.abs(size.left - condition.left) > 1 || Math.abs(size.right - status.right) > 1 ||
+        size.bottom > condition.top || Math.abs(condition.top - status.top) > 1 ||
+        condition.right >= status.left || Math.abs(condition.width - status.width) > 1)
+      problems.push("Size should span the row above equal Condition and Status columns");
+  }
   const session = document.getElementById("sessionName");
   if (session.clientWidth && width > 600) {
     const initials = document.getElementById("employeeInitials");
@@ -171,6 +180,14 @@ async function exercise(t, device, extraWidths = []) {
   await key("Enter");
   await page.waitForFunction(() => entries.length === 2 && !auditWritePending);
   await page.tap("#toggleContainerKeyboardBtn");
+
+  const recent = page.locator("#recentEntriesList");
+  await recent.getByRole("button", { name: "Edit D12345 in Last 10 Entries" }).tap();
+  assert.equal(await page.inputValue("#editCode"), "D12345");
+  assert.ok(await page.isVisible("#saveEditBtn"));
+  assert.ok(await recent.getByRole("button", { name: "Take Picture for D12345" }).isVisible());
+  await check("Big Entry recent edit");
+  await page.tap("#cancelEditBtn");
 
   // Exercise the file picker and crop tools. Real OCR runs in offline-reopen.test.cjs.
   const png = await page.evaluate(() => {

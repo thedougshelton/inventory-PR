@@ -115,6 +115,7 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.equal(await page.getAttribute("#entryModeBtn", "aria-pressed"), "true");
   assert.deepEqual(await page.evaluate(() => entries), saved);
   assert.match(await page.locator("#status").textContent(), /2 entries saved on this device.*D12346/i);
+  assert.match(await page.locator("#pendingScanStatus").innerText(), /2 scans on device · 2 scans awaiting cloud save/i);
   await page.click("#ocrResumeDraftBtn");
   await page.locator("#ocrReviewInput").waitFor();
   assert.equal(await page.inputValue("#ocrReviewInput"), "D12347");
@@ -127,6 +128,7 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.ok(await page.locator("#ocrDraftSaveStatus").isHidden());
   page = await launch(true);
   assert.deepEqual(await page.evaluate(() => entries), saved);
+  assert.match(await page.locator("#pendingScanStatus").innerText(), /2 scans awaiting cloud save/i);
   await page.click("#ocrResumeDraftBtn");
   await page.locator("#ocrReviewInput").waitFor();
   assert.equal(await page.inputValue("#ocrReviewInput"), "D12347");
@@ -135,6 +137,7 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
 
   page = await launch(true);
   assert.match(await page.locator("#status").textContent(), /3 entries saved on this device.*D12347/i);
+  assert.match(await page.locator("#pendingScanStatus").innerText(), /3 scans awaiting cloud save/i);
   assert.deepEqual(await page.evaluate(() => entries.map(e => [e.code, e.initials])),
     [["D12345", "QA"], ["D12346", "QA"], ["D12347", "QA"]]);
   assert.equal(await page.evaluate(async () => (await readOcrDraft(activeCloudPresetKey)) ?? null), null);

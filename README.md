@@ -16,20 +16,38 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 ## Standard audit workflow
 
-1. **On the computer**, choose the branch and audit type at the top, then enter your initials. In **Start Here**, check that **Computer view** is selected. Open **Audit Setup & Management** and click **Choose SiteLink File**. Select the Excel or CSV file and check the count. Click **Send List to Phone** and wait for confirmation.
+1. **On the computer**, choose the branch and audit type at the top, then enter your initials. In **Start Here**, check that **Computer view** is selected. Open **Audit Setup** and click **Choose SiteLink File**. Select the Excel or CSV file and check the count. Click **Send List to Phone** and wait for confirmation.
 2. **On the phone or tablet**, choose the same branch and audit type, enter your initials and check **Phone view** in **Start Here**. Tap **Get List from Computer**, verify the file and count, then tap **Start Scanning**.
 3. **Save each container** with **Confirm & Save** for a photo scan or **Save Entry** for a typed number. When you pause or finish, tap **Save Scans to Cloud**. Wait for **Cloud save complete** and check the count. Unfinished entries and scan drafts stay on this device.
-4. **Back on the computer**, click **Get Scans from Phone**. Check the date, list name and counts before confirming. This replaces the audit on this computer, including its list, scans, notes, photos and editing lock. Click **Review Scans**, then **View Final Report**. Use **Final Export + Lock** when finished.
+4. **Back on the computer**, click **Get Scans from Phone**. Check the date, list name and counts before confirming. This replaces the audit on this computer, including its list, scans, notes, photos and editing lock. Click **Review Scans**, then **View Final Report**. Check the report, choose **Continue to Export & Lock**, then select **Final Export + Lock** to download the Excel file and lock the audit.
 
-For a revised SiteLink file, choose **Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
+For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
 
-The browser remembers your view. You can switch in **Start Here** or **Audit Setup & Management** without changing your audit.
+The browser remembers your view. You can switch in **Start Here** or **Audit Setup** without changing your audit. After sending the list, leave the computer open or return later. **I’m Back from Scanning** takes you to **Get Scans from Phone**. Wait for the phone to confirm the cloud save before loading.
+
+## Checking progress
+
+**Containers on List** counts unique containers in the SiteLink file. **Active Entries** counts all saved, undeleted entries, including any extra containers. **Review Scans** opens **Inventory Review**, where the progress bar counts only listed containers you have scanned. Review missing containers, extra scans and size mismatches before exporting. A full progress bar can still have size mismatches or extra scans. Sizes the app cannot compare are marked as unchecked. If SiteLink has conflicting size columns, choose the correct one in the preview. Re-upload the original file if an older saved source sheet has already lost leading zeros.
+
+Under **Inventory Review**, expand **Summary Totals**, **Active Entries** or **Deleted Entries**. Search by container number or browse 50 entries per page. Your workbook and backups still include all entries. On either device, expand **Final Inventory Report** below **Deleted Entries** in **Inventory Review** to check the results. Finish in **Export & Lock** on the computer.
+
+On your phone, **Continue Scanning** takes you back to Container Entry. While offline, the app keeps the focus on scanning. Once connected, tap **Save Scans to Cloud** to send your saved work. Returning online never uploads scans automatically.
+
+**Import Entries Only** is for existing scans with a number, size, condition, status and entry time. Use **Choose SiteLink File** for the expected list. Use **Restore From Backup File** with a full JSON backup to restore the entire audit.
+
+If the import preview reports duplicate column names, check the spreadsheet and keep one column for each field. Save any unfinished entry before restoring a full backup or a device copy. You can cancel at the preview. After confirming, wait for the result before closing the app.
+
+Check the date and count before accepting a cloud list. Some older lists included the three size headings `000008`, `000012` and `000016` in the count. The confirmation identifies those rows and shows the usable count. If the count or date looks wrong, cancel and send a fresh SiteLink file from the computer. Loading a list keeps your saved scans.
+
+A dimension such as “8 ft × 16 ft” is ambiguous. The app uses a separate length column when available and otherwise marks the size as unchecked. CSV dates without times keep their calendar day.
 
 ## Big Entry Mode
 
-Tap **Big Entry Mode** for larger controls. Check the size, condition and status for every container. They carry over to the next entry. To add a new note, select **Exit Big Entry Mode**. If you switch back before saving, the note stays visible with your draft.
+Tap **Big Entry Mode** for larger controls. Enter your initials and check the size, condition and status for every container. These choices carry over to the next entry. Add optional notes before scanning or typing the number. The app requires exactly six letters or numbers and leaves overlong entries visible for correction.
 
 For camera scans, fit the number in the green box and tap **Scan Cropped Photo**. Compare all six characters with the photo. If automatic reading fails, type the number in the review field. Tap **Confirm & Save** once. For a permanent photo attachment, use the separate photo controls for the saved entry.
+
+Open **Last 10 Entries** under **Container Entry** in either regular or Big Entry Mode. On the row for the container you want, tap **Edit** to make a correction, then **Save Edit**. Tap **Take Picture** on that row to save a photo directly to that entry. If it already has a photo, **Replace Picture** asks for confirmation first.
 
 If interrupted, reopen the same audit on the same device and resume the unfinished scan. If cloud saving fails, keep your local audit and retry. Avoid loading an older cloud copy over newer work.
 
@@ -46,18 +64,37 @@ Use a regular browsing session. Keep this site's data and enough free space on y
 
 - **Saving on device…** means the write is still in progress. Keep the app open.
 - **Saved on device · Cloud save needed** means your entries are stored on this device. Offline, the badge says **Cloud not updated**.
+- **Awaiting cloud save** counts new or changed scans and deletions since the last confirmed cloud save or load. A changed photo counts as a change to its scan. The count appears below the inventory totals in both views. If an older version left no record of which scans were sent, the count resumes after the next confirmed save.
 - **Back online** reminds you to upload when ready. **Go to Cloud Save** takes you to the button. **Later** dismisses the reminder. Neither sends records. Tap **Save Scans to Cloud** and wait for confirmation.
 - **Saved to Cloud** applies to saved entries. An unfinished draft stays on this device.
 
-Big Entry Mode warns when an audit reaches 80% of the cloud upload limit or when the browser reports at least 85% of its storage in use. Use **Go to Full Audit Backup** to keep a separate copy before attaching more photos. A backup over the cloud limit stays on the device until you export it.
+Big Entry Mode warns when an audit reaches 80% of the cloud upload limit or when the browser reports at least 85% of its storage in use. Use **Go to Full Audit Backup** to keep a separate copy before attaching more photos.
+
+The app adjusts the size of each new unit photo to the remaining upload space. If the audit would still be too large for a cloud save, choose **Cancel** to keep the entry unchanged or keep the new photo on this device and download a full JSON backup. Existing photos and camera scans are left alone.
+
+## Automatic recovery copies
+
+Every 25 new scans or typed entries saved on this device, the app saves a local recovery copy, even offline. Under **Backups & Recovery → Recovery Copies on This Device**, you can choose from the two most recent automatic copies and up to five manual or safety copies for the selected audit. Each confirmed entry still saves locally right away. No automatic copies go to the cloud.
+
+If there isn’t room for the extra copy, the app retries the entry alone. Check the device save message and download a full JSON backup. Local recovery copies share the browser’s storage and can be lost if you clear its data or lose the phone.
+
+Restoring a full backup file, a device copy or a prior version from **Cloud Save History** changes only this device. If a cloud audit already exists, the next manual cloud save asks before overwriting it. Cancel if the cloud copy may contain scans you still need. Keep a separate JSON backup before comparing versions.
 
 ## Finishing safely
 
-To scan more after locking, use **Unlock Editing** in **Complete Audit**. Export again when finished. Before clearing a completed audit, check the final Excel file and use **Download Full Audit Backup** in **Backups & Recovery**. Clearing is optional. It keeps the SiteLink list and a recovery copy on this device. If you see an **OVERWRITE** prompt, cancel unless you have verified which cloud audit you intend to replace.
+Excel exports include photos the browser can open. For older image formats the app creates a JPEG copy for Excel and keeps the original in the JSON backup. If a photo cannot be read, the app names the affected entry and stops before locking. Save a JSON backup before replacing any photo.
+
+To scan more after locking, use **Unlock Editing** in **Export & Lock**. On a phone this brings you back to **Container Entry**. Export again when finished. **Download Excel Again** gives you another copy of an unchanged locked report and keeps the existing cloud save confirmation. If you see an **OVERWRITE** prompt, cancel unless you have verified which cloud audit you intend to replace.
+
+**Clear Completed Audit (If Needed)** stays visible but disabled until you export the current audit and lock it. You can leave the audit in place. To clear entries on this device, follow these steps.
+
+1. Check the Excel report. In **Export & Lock**, select **Download Locked Backup** and keep the JSON file somewhere safe. Open **Clear Completed Audit (If Needed)**.
+2. Select **Verify Backup File** and choose the saved JSON file. The app checks the locked audit, including active and deleted entries, photos and the SiteLink list. Verification runs on this device and leaves the audit intact.
+3. Once the file matches, type **FINISHED** and confirm **Clear Entries on This Device**. The app saves a recovery copy before clearing entries and keeps the SiteLink list. If verification or the recovery copy fails, the entries stay in place. If an unfinished entry or scan remains, the app asks before carrying it into the next audit. Cancel to keep the current audit intact.
 
 ## Automated checks
 
-With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs` from the project directory. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview.
+With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs` from the project directory. To repeat the app checks in Playwright WebKit, set `INVENTORY_WEBKIT=1` and run `node --test tests/inventory.test.cjs`. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview.
 
 On Node.js 24.4+, run `node --test tests/offline-reopen.test.cjs` for the offline restart check. It uses a disposable profile, stops its local server and reopens the app three times. Set `INVENTORY_WEBKIT=1` to run the same test with Playwright WebKit and its iPhone 15 profile.
 
