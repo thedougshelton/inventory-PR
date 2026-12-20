@@ -23,7 +23,9 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
 
-Check the new count each time you upload. The company uses `000008`, `000012` and `000016` when no truck container number is assigned. The app skips every occurrence of these placeholders in the unit column and counts each actual container once. It matches numbers such as `D12345*` to `D12345`. The **Full Uploaded Document** sheet keeps the original rows and markings. If the report name says Vacant Units while the selected audit is Occupied, or vice versa, check the audit type before confirming.
+Before uploading, sending or loading a list, check the audit type, file name, date and count. If the file name says Vacant and the selected audit is Occupied, or vice versa, the app warns you. Cancel and check the source file. The app cannot tell which audit a generic file name belongs to.
+
+The company uses `000008`, `000012` and `000016` when no truck container number is assigned. The app skips every occurrence of these placeholders in the unit column and counts each actual container once. It matches numbers such as `D12345*` to `D12345`. The **Full Uploaded Document** sheet keeps the original rows and markings.
 
 Use a fresh SiteLink file for each audit. If you intentionally reuse a previous final Excel report, **Choose SiteLink File** reads only its **Full Uploaded Document** sheet. Check the date and count before confirming. The previous scans, photos and deletions stay out of the new list. If the report has no saved list, choose the original SiteLink file.
 
@@ -63,7 +65,7 @@ If interrupted, reopen the same audit on the same device and resume the unfinish
 
 1. Open the installed app or website while online. Check the branch and audit type, load the SiteLink list and wait for **Ready offline**. If the app shows **Offline manual entry only**, reconnect before relying on the camera reader.
 2. After **Confirm & Save** or **Save Entry**, wait for the container number and **on this device**. While **Saving** is visible, leave the app open. A saved scan draft still needs your confirmation.
-3. Reopen the same website or Home Screen app on the same phone and choose the same audit. Check **Active Entries** and **Last Container Number**. If **Resume Unfinished Scan** appears, verify the photo and number before saving.
+3. Reopen the same website or Home Screen app on the same phone and choose the same audit. Check **Active Entries** and **Last Container Number**. If **Resume Unfinished Scan** appears, check **Last 10 Entries** first. If the container was already saved, skip the duplicate. Otherwise verify all six characters against the photo before saving.
 4. When connected again, tap **Save Scans to Cloud** and wait for **Cloud save complete**. Reconnecting alone does not upload anything.
 
 Use a regular browsing session. Keep this site's data and enough free space on your phone. The app requests persistent storage when supported, but the browser decides whether to grant it. For a separate offline copy, use **Backups & Recovery → Download Full Audit Backup** and save the file in Files.

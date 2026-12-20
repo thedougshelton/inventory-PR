@@ -320,6 +320,8 @@ test("every 25 new entries create a local-only copy, keeping two alongside five 
   await expand("auditBackupDetails");
   await expand("deviceRecoveryDetails");
   await id("localRecoverySelect").selectOption(all[1].id);
+  assert.equal(await id("localRecoverySelect").inputValue(), String(all[1].id));
+  await id("restoreLastChangeBtn").scrollIntoViewIfNeeded();
   await click("restoreLastChangeBtn");
   assert.equal((await codes()).length, 50);
   assert.equal((await codes()).at(-1), "D30050");
@@ -896,6 +898,12 @@ test("review filters and actions open the correct container and protect unfinish
     assert.deepEqual(shown.sort(), expected, value);
   };
   await filter("size", ["D12001"]);
+  // Deliver a pending panel toggle between pressing and releasing Edit.
+  await page.evaluate(() => {
+    occupiedComparisonList.addEventListener("pointerdown", () => {
+      auditDiscrepancyReview.dispatchEvent(new Event("toggle"));
+    }, { once: true });
+  });
   await action("Edit Entry for D12001");
   assert.equal(await id("editCode").inputValue(), "D12001");
   await click("cancelEditBtn");
@@ -2266,6 +2274,7 @@ test("two browsers exchange scans, locked reports and prior versions through the
   await pc.click("refreshCloudHistoryBtn");
   assert.equal(await pc.id("cloudHistorySelect").locator("option").count(), 3);
   await pc.id("cloudHistorySelect").selectOption({ index: 2 });
+  await pc.id("loadCloudHistoryBtn").scrollIntoViewIfNeeded();
   await pc.click("loadCloudHistoryBtn");
   assert.deepEqual(await pc.codes(), ["D12345"]);
   assert.equal(db.secure.get(full).payload.entries.length, 2);
@@ -2575,6 +2584,82 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
   assert.equal(await phone.page.evaluate(() => occupiedMaster.codes.length), 0);
   assert.ok(await phone.id("listUpdate").isHidden());
 });
+
+test("SiteLink hints ignore ambiguous and matching names and never infer an audit from unit rows", async t => {
+  const pc = await setup(t);
+  assert.deepEqual(await pc.page.evaluate(() => [
+    siteLinkAuditHint("Tampa_Occupied_Units.csv", "tampa"),
+    siteLinkAuditHint("Tampa-Vacant.csv", "tampa_vacant"),
+    siteLinkAuditHint("Vacant_and_Occupied.xlsx", "tampa"),
+    siteLinkAuditHint("Unoccupied.csv", "tampa_vacant"),
+    siteLinkAuditHint("July.xlsx", "tampa", [[["Unit", "Type"], ["D10000", "Vacant"]]], [{ rowIndex: 0 }]),
+    siteLinkAuditHint("Occupied.xlsx", "tampa", [[["UPLOADED FILE", "Vacant.xlsx"]]], [{ rowIndex: 2 }])
+  ]), ["", "", "", "", "", ""]);
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "July.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\nD10000,12\n")
+  });
+  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  pc.cloud.cancel = true;
+  await pc.click("sendListBtn");
+  assert.deepEqual(pc.cloud.calls, ["load", "save"], "neutral first send has no extra confirmation");
+});
+
+for (const [preset, name, warning] of [
+  ["tampa", "July_Vacant.csv", /file says Vacant.*selected Tampa Occupied Audit/i],
+  ["tampa_vacant", "July-Occupied-Units.csv", /file says Occupied.*selected Tampa Vacant Unit Audit/i]
+]) {
+  test("SiteLink mismatch prompts once per send and load without changing scans in " + preset, async t => {
+    const pc = await setup(t);
+    const phone = await setup(t, { isMobile: true, hasTouch: true, userAgent: "Test iPhone" });
+    const prompts = [];
+    for (const d of [pc, phone]) {
+      if (await d.id("cloudPreset").inputValue() !== preset) await d.id("cloudPreset").selectOption(preset);
+      await d.page.waitForFunction(key => activeCloudPresetKey === key && !auditWritePending, preset);
+      d.page.on("dialog", dialog => { if (dialog.type() === "confirm") prompts.push(dialog.message()); });
+    }
+    const upload = async code => {
+      await pc.id("occupiedFileInput").setInputFiles({
+        name, mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\n" + code + ",12\n")
+      });
+      await pc.page.waitForFunction(code => occupiedMaster.codes[0] === code && !auditWritePending, code);
+      assert.match(pc.cloud.lastConfirmation, warning);
+    };
+    const transfer = async (device, cancel) => {
+      prompts.length = 0;
+      device.cloud.cancel = cancel;
+      await device.click(device === pc ? "sendListBtn" : "loadListBtn");
+      assert.equal(prompts.length, 1);
+      assert.match(prompts[0], warning);
+      assert.ok(prompts[0].includes(name.toUpperCase()));
+    };
+    await phone.expand("containerEntryDetails");
+    await phone.id("notesInput").fill("Seal checked");
+    await phone.add("D10101");
+    const original = await phone.page.evaluate(() => entries);
+    await upload("D10101");
+    await transfer(pc, true);
+    assert.equal(pc.cloud.row, null);
+    await transfer(pc, false);
+    const sent = structuredClone(pc.cloud.row);
+    assert.equal(sent.payload.auditPreset, preset);
+    phone.cloud.row = structuredClone(sent);
+    await transfer(phone, true);
+    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), []);
+    await transfer(phone, false);
+    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10101"]);
+    await upload("D10102");
+    await transfer(pc, true);
+    assert.match(prompts[0], /Replace the .*inventory list in the cloud/);
+    assert.deepEqual(pc.cloud.row, sent);
+    await transfer(pc, false);
+    assert.deepEqual(pc.cloud.row.payload.occupiedMaster.codes, ["D10102"]);
+    phone.cloud.row = structuredClone(pc.cloud.row);
+    await transfer(phone, true);
+    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10101"]);
+    assert.deepEqual(await phone.page.evaluate(() => entries), original);
+    assert.deepEqual(phone.cloud.row, pc.cloud.row);
+  });
+}
 
 test("older cloud lists with three unassigned placeholders can be reviewed, loaded and replaced without touching scans", {
   skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
@@ -4121,6 +4206,53 @@ test("phone photo buttons target the last and edited entries and canceling delet
   assert.ok(await page.evaluate(() => entries.every(row => row.photoDataUrl) && !deletedEntries.length));
   assert.deepEqual(cloud.calls, []);
 });
+
+for (const interruption of ["before correction write", "after correction write", "another tab's later edit"]) {
+  test("camera confirmation survives interrupted cleanup " + interruption, async t => {
+    const device = await setup(t, { isMobile: true, hasTouch: true });
+    const { page, id, click, codes, cloud } = device;
+    await click("entryModeBtn");
+    await supplyCameraPhoto(device, "scanContainerOcrBtn", "ocrPhotoInput");
+    await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+    await page.evaluate(() => showOcrReview("D50004", "Check the number.", "warning"));
+    await page.waitForFunction(() => !ocrCropState.draftPending);
+    await page.evaluate(() => {
+      const write = changeOcrDraft;
+      // Stall the last correction and subsequent photo cleanup independently
+      // of the transaction that saves the actual entry.
+      changeOcrDraft = (key, expected, replacement) => new Promise(resolve => {
+        if (!replacement) return;
+        window.finishCorrection = async anotherTab => {
+          const next = anotherTab ? { ...replacement, writer: "other-tab", reviewCode: "D50005" } : replacement;
+          const ok = await write(key, expected, next);
+          resolve(!anotherTab && ok);
+          return ok;
+        };
+      });
+    });
+    await id("ocrReviewInput").fill("D50003");
+    await page.waitForFunction(() => ocrCropState.draftPending && !!window.finishCorrection);
+    await click("ocrUseVerifiedBtn");
+    await page.waitForFunction(() => !auditWritePending && entries.length === 1);
+    const other = interruption === "another tab's later edit";
+    if (interruption !== "before correction write") {
+      assert.ok(await page.evaluate(other => window.finishCorrection(other), other));
+    }
+    await page.reload();
+    await page.locator("#inventoryApp:not([inert])").waitFor();
+    assert.deepEqual(await codes(), ["D50003"]);
+    if (other) {
+      await click("ocrResumeDraftBtn");
+      await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+      assert.equal(await id("ocrReviewInput").inputValue(), "D50005");
+    } else {
+      assert.ok(await id("ocrResumeDraftBtn").isHidden());
+      await reviewCameraCode(device, "D50006");
+      assert.deepEqual(await codes(), ["D50003", "D50006"]);
+    }
+    assert.deepEqual(cloud.calls, []);
+  });
+}
 
 test("Big Entry keeps a corrected scan across an unmoved crop and reopening, then invalidates it on movement", async t => {
   const device = await setup(t, { isMobile: true, hasTouch: true });

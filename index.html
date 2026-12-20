@@ -2267,7 +2267,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v120</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v121</span>
       </div>
     </header>
 
@@ -3018,6 +3018,7 @@
     const ENTRY_MODE_KEY = "warehouse_inventory_entry_mode_v1";
     const ENTRY_FORM_STATE_KEY_PREFIX = "warehouse_inventory_entry_form_state_v1_";
     const SAVED_DRAFT_KEY_PREFIX = "warehouse_inventory_saved_draft_v1_";
+    const SAVED_SCAN_KEY_PREFIX = "warehouse_inventory_saved_scan_v1_";
     const MONTHLY_OCCUPIED_KEY = "warehouse_inventory_monthly_occupied_v1";
     const MONTHLY_OCCUPIED_KEY_PREFIX = "warehouse_inventory_monthly_occupied_v1_";
     const CLOUD_FUNCTION = "inventory-cloud";
@@ -4174,6 +4175,9 @@
       // Remember exactly which local draft was committed in the same transaction
       // as its entry. A crash before localStorage cleanup must not reoffer it.
       if (options.savedDraftId) pairs.push([SAVED_DRAFT_KEY_PREFIX + presetKey, options.savedDraftId]);
+      // The photo draft lives in a separate database. The audit must remember
+      // the confirmed scan even if the app closes before draft cleanup.
+      if (options.savedScan) pairs.push([SAVED_SCAN_KEY_PREFIX + presetKey, JSON.stringify(options.savedScan)]);
       if (options.replaceAudit) {
         // Invalidate previous cloud receipts in the same transaction as the replacement.
         // A verified cloud load will record its own revision after the commit.
@@ -4360,11 +4364,26 @@
       return ocrDraftDatabase;
     }
 
+    function isCommittedScanDraft(draft) {
+      if (!draft?.id) return false;
+      const key = draft.presetKey;
+      const raw = inventoryStorage.getValue(key, SAVED_SCAN_KEY_PREFIX + key);
+      if (!raw) return false;
+      try {
+        const saved = JSON.parse(raw);
+        if (sameOcrDraftRevision(ocrDraftReference(draft), saved)) return true;
+        // A correction may have finished writing after the entry was saved.
+        // Never suppress a newer edit from a different tab or a reopened photo.
+        return saved.presetKey === key && saved.id === draft.id && draft.revision > saved.revision &&
+          Boolean(saved.pendingWriter) && draft.writer === saved.pendingWriter;
+      } catch { return false; }
+    }
+
     async function readOcrDraft(presetKey) {
       const database = await openOcrDraftDatabase();
       return new Promise((resolve, reject) => {
         const request = database.transaction("drafts").objectStore("drafts").get(presetKey);
-        request.onsuccess = () => resolve(request.result || null);
+        request.onsuccess = () => resolve(isCommittedScanDraft(request.result) ? null : request.result || null);
         request.onerror = () => reject(request.error);
       });
     }
@@ -4385,7 +4404,10 @@
         const request = store.get(presetKey);
         let changed = false;
         request.onsuccess = () => {
-          if (!sameOcrDraftRevision(ocrDraftReference(request.result), expected)) return;
+          // Only a new photo may replace a leftover, already committed draft.
+          // Deletion still requires the exact revision the user was viewing.
+          if (!sameOcrDraftRevision(ocrDraftReference(request.result), expected) &&
+              (expected || !replacement || !isCommittedScanDraft(request.result))) return;
           if (replacement) store.put(replacement);
           else store.delete(presetKey);
           changed = true;
@@ -4430,6 +4452,7 @@
       return {
         presetKey: state.presetKey,
         id: state.id,
+        writer: state.writer,
         dataUrl: state.dataUrl,
         orientation: ocrCropOrientation,
         zoom: state.zoom,
@@ -4691,6 +4714,8 @@
         "Expected containers   " + occupiedMaster.codes.length + " → " + data.occupiedMaster.codes.length
       ];
       if (!data.entries) {
+        const hint = siteLinkAuditHint(data.occupiedMaster.fileName, settings.key);
+        if (hint) details.unshift(hint, "");
         if (data.listNotice) details.push(data.listNotice);
         details.push(data.occupiedMaster.fileName, "",
           "Replace only the inventory list? All " + entries.length + " active scans, " + deletedEntries.length +
@@ -5066,6 +5091,7 @@
       const state = {
         presetKey: draft.presetKey,
         id: draft.id,
+        writer: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
         revision: draft.revision ?? 0,
         dataUrl: draft.dataUrl,
         image,
@@ -5742,7 +5768,11 @@
       const draft = draftSnapshots.get(entryFormStateStorageKey(activeCloudPresetKey));
       const savedDraftId = !keepManualDraft && (draftCode || notes) && draft?.value === currentEntryForm()
         ? entryDraftId(draft.raw) : "";
-      const saveOk = await saveEntries(activeCloudPresetKey, { newEntry: true, savedDraftId });
+      const savedScan = scannedCode && ocrCropState?.stored && !ocrCropState.stale ? {
+        ...ocrDraftReference(ocrCropState),
+        pendingWriter: ocrCropState.draftPending ? ocrCropState.writer : null
+      } : null;
+      const saveOk = await saveEntries(activeCloudPresetKey, { newEntry: true, savedDraftId, savedScan });
       if (!saveOk) {
         restoreAuditState(snapshot);
         render();
@@ -8014,7 +8044,7 @@
       });
     }
 
-    function siteLinkAuditHint(fileName, sheets, mappings, presetKey) {
+    function siteLinkAuditHint(fileName, presetKey, sheets = [], mappings = []) {
       // A re-export can have a generic file name but still name its original
       // SiteLink report above the column headers. Never infer from unit data.
       const names = [fileName];
@@ -8024,12 +8054,15 @@
           names.push(first[1]);
         }
       });
-      const expected = presetKey === "tampa" ? "tampa_vacant" : "tampa";
-      const label = expected === "tampa_vacant" ? "Vacant Units" : "Occupied Units";
-      const pattern = expected === "tampa_vacant" ? /\bvacant units?\b/i : /\boccupied units?\b/i;
-      if (!names.some(name => pattern.test(String(name).replace(/[_-]+/g, " ")))) return "";
+      const titles = names.join("\n").replace(/[_-]+/g, " ");
+      const vacant = /\bvacant\b/i.test(titles);
+      const occupied = /\boccupied\b/i.test(titles);
+      if (vacant === occupied) return ""; // Both or neither is inconclusive.
+      const expected = vacant ? "tampa_vacant" : "tampa";
+      if (presetKey === expected) return "";
+      const label = vacant ? "Vacant Units" : "Occupied Units";
       return "This file says " + label + ". You selected " + CLOUD_PRESETS[presetKey].label +
-        ". Cancel to choose " + CLOUD_PRESETS[expected].label + " before uploading.";
+        ". Cancel to check whether you need " + CLOUD_PRESETS[expected].label + ".";
     }
 
     function readSiteLinkWorkbook(workbook, sheets, sourceSheets, rawRows) {
@@ -8149,7 +8182,7 @@
           }
         });
         const sample = items.slice(0, 4).map(item => item.code + (item.type ? " (" + item.type + ")" : "")).join(", ");
-        const hint = siteLinkAuditHint(file.name, sheets, mappings, presetKey);
+        const hint = siteLinkAuditHint(file.name, presetKey, sheets, mappings);
         const message = [
           hint,
           "Review inventory list for " + cloudSettings().label,
@@ -8652,12 +8685,18 @@
         if (new TextEncoder().encode(JSON.stringify(payload)).length > CLOUD_MAX_PAYLOAD_BYTES) {
           return showListStatus("This list is too large. Export a smaller SiteLink file with the container numbers and sizes.", "warning");
         }
-        if (row && !confirm("Replace the " + settings.label + " inventory list in the cloud?\n\n" +
-            "Cloud: " + data.occupiedMaster.fileName + " · " + data.occupiedMaster.codes.length + " containers · " +
-            formatLocalTime(row.updated_at) + (data.listNotice ? "\n" + data.listNotice : "") +
-            "\nThis device: " + master.fileName + " · " + master.codes.length +
-            " containers\n\nSaved audit progress will stay unchanged.")) {
-          return showListStatus("Send canceled. The cloud list was kept.", "info");
+        const hint = siteLinkAuditHint(master.fileName, settings.key);
+        if (row || hint) {
+          const question = row
+            ? "Replace the " + settings.label + " inventory list in the cloud?\n\n" +
+              "Cloud: " + data.occupiedMaster.fileName + " · " + data.occupiedMaster.codes.length + " containers · " +
+              formatLocalTime(row.updated_at) + (data.listNotice ? "\n" + data.listNotice : "")
+            : "Send this list for " + settings.label + "?";
+          if (!confirm((hint ? hint + "\n\n" : "") + question +
+              "\nThis device: " + master.fileName + " · " + master.codes.length +
+              " containers\n\nSaved audit progress will stay unchanged.")) {
+            return showListStatus(row ? "Send canceled. The cloud list was kept." : "Send canceled. No list was sent.", "info");
+          }
         }
         if (!cloudLoadStillCurrent(snapshot, showListStatus)) return;
         showListStatus("Sending the inventory list…", "info");
@@ -10820,8 +10859,13 @@
     auditDiscrepancyFilter.addEventListener("change", resetAuditDiscrepancyPage);
     auditDiscrepancyPrevious.addEventListener("click", () => changeAuditDiscrepancyPage(-1));
     auditDiscrepancyNext.addEventListener("click", () => changeAuditDiscrepancyPage(1));
-    inventoryAuditDetails.addEventListener("toggle", renderAuditDiscrepancies);
-    auditDiscrepancyReview.addEventListener("toggle", renderAuditDiscrepancies);
+    function renderPendingDiscrepancies() {
+      // Opening a panel queues a toggle event. A filter may already have
+      // rendered the current rows before it arrives. Keep the button being tapped.
+      if (!auditDiscrepancyRows) renderAuditDiscrepancies();
+    }
+    inventoryAuditDetails.addEventListener("toggle", renderPendingDiscrepancies);
+    auditDiscrepancyReview.addEventListener("toggle", renderPendingDiscrepancies);
     function goToFullBackup() {
       const section = document.getElementById("auditBackupDetails");
       section.open = true;
@@ -10962,7 +11006,6 @@
     window.addEventListener("resize", renderOcrCropPreview);
     window.addEventListener("resize", keepKeyboardInView);
     setOcrCropOrientation("horizontal");
-    void refreshStoredOcrDraft();
     function chooseLatestUnitPhoto(picker) {
       const latest = latestEntry();
       if (!latest) {
@@ -11240,7 +11283,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v120 · " + label;
+      offlineBadge.textContent = "v121 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
@@ -11390,6 +11433,9 @@
         if (presets.some(presetKey => inventoryStorage.getAuditRevision(presetKey) === null)) {
           throw new Error("Legacy inventory storage could not be checked before migration.");
         }
+        // Check the draft against the initialized audit store before signaling
+        // readiness. The saved form, entry mode and controls then render together.
+        await refreshStoredOcrDraft();
         auditStorageReady = true;
         loadAuditForPreset(activeCloudPresetKey);
         updateCloudActionLabels();
