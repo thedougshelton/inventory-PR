@@ -386,16 +386,10 @@
       outline-offset: 2px;
     }
 
-    .condition-good {
+    #entryModeBtn:enabled {
       background: #dcfce7;
       color: var(--success);
       border-color: #86d6a4;
-    }
-
-    .condition-bad {
-      background: #fee2e2;
-      color: #991b1b;
-      border-color: #fca5a5;
     }
 
     @supports selector(:has(*)) {
@@ -666,6 +660,7 @@
 
     .row.condition-good,
     .recent-item.condition-good {
+      color: var(--success);
       border-color: #86efac;
       background: #ecfdf5;
       box-shadow: inset 4px 0 0 #16a34a;
@@ -678,6 +673,7 @@
 
     .row.condition-bad,
     .recent-item.condition-bad {
+      color: #991b1b;
       border-color: #fca5a5;
       background: #fef2f2;
       box-shadow: inset 4px 0 0 #dc2626;
@@ -894,6 +890,14 @@
       font-weight: 800;
       color: var(--text);
       text-align: center;
+    }
+
+    .ocr-review-label.warning {
+      color: var(--warning);
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      border-radius: 8px;
+      padding: 8px;
     }
 
     .ocr-character-previews {
@@ -2263,7 +2267,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v114</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v120</span>
       </div>
     </header>
 
@@ -3727,12 +3731,16 @@
       };
     }
 
+    // Keep the original device record until the next successful audit transaction.
+    const pendingListMigrations = new WeakSet();
+
     function loadOccupiedMaster(presetKey = selectedCloudPresetKey()) {
       const saved = firstAuditValue(presetKey, [occupiedMasterStorageKey(presetKey), ...legacyKeysForPreset(presetKey, [MONTHLY_OCCUPIED_KEY])]);
       if (saved === null) return emptyOccupiedMaster();
       try {
-        const parsed = JSON.parse(saved);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid list");
+        const source = JSON.parse(saved);
+        if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("Invalid list");
+        const parsed = withoutLegacyPlaceholders(source);
         const reportDamage = () => flagDamagedAudit(presetKey, "Incomplete inventory list");
         for (const key of ["items", "codes", "rawRows"]) {
           if (parsed[key] !== undefined && !Array.isArray(parsed[key])) {
@@ -3748,6 +3756,14 @@
         if (validItems.length !== (parsed.items || []).length || codes.length !== (parsed.codes || []).length ||
             rawRows.length !== (parsed.rawRows || []).length) reportDamage();
         const result = cleanOccupiedMaster({ ...parsed, items: validItems, codes, rawRows });
+        if (parsed !== source) {
+          try {
+            validateInventoryMaster(result);
+            pendingListMigrations.add(result);
+          } catch {
+            reportDamage();
+          }
+        }
         if (validItems.length && codes.length) {
           const known = new Set(result.codes);
           const extra = codes.filter(code => !known.has(code));
@@ -4163,7 +4179,7 @@
         // A verified cloud load will record its own revision after the commit.
         pairs.push([auditStorageKey(CLOUD_AUDIT_GENERATION_PREFIX, presetKey), nextLastSavedAt]);
       }
-      if (options.includeOccupiedMaster) {
+      if (options.includeOccupiedMaster || pendingListMigrations.has(occupiedMaster)) {
         pairs.push([occupiedMasterStorageKey(presetKey), JSON.stringify(occupiedMaster)]);
       }
       const ok = await persistAudit(presetKey, revision => inventoryStorage.writeAudit(presetKey, revision, pairs, {
@@ -4173,7 +4189,9 @@
         makeCheckpoint: () => buildRecoverySnapshot("AUTOMATIC DEVICE COPY", presetKey)
       }));
       if (ok) {
+        pendingListMigrations.delete(occupiedMaster);
         lastSavedAt = nextLastSavedAt;
+        if (options.beforeRestore) chosenRecoveryId = "";
         if (options.replaceAudit) {
           lastCloudRemoteUpdatedAt = lastCloudSavedAt = lastCloudSaveSignature = "";
           confirmedScans = null;
@@ -4186,8 +4204,15 @@
       return ok;
     }
 
-    function saveOccupiedMaster() {
-      return saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: true });
+    async function replaceOccupiedMaster(next, reason) {
+      const presetKey = selectedCloudPresetKey();
+      const beforeRestore = prepareRecoverySnapshot(reason, presetKey);
+      if (!beforeRestore) return false;
+      const previous = occupiedMaster;
+      occupiedMaster = next;
+      if (await saveEntries(presetKey, { includeOccupiedMaster: true, beforeRestore })) return true;
+      occupiedMaster = previous;
+      return false;
     }
 
     async function appendAuditRecoveryCopy(presetKey, backup) {
@@ -4236,10 +4261,11 @@
       return /^[A-Z0-9]{6}$/.test(code);
     }
 
+    // SiteLink uses these placeholders when no truck container number is assigned.
+    const SITELINK_PLACEHOLDERS = ["000008", "000012", "000016"];
+    const placeholderWarning = "This is a SiteLink placeholder. Enter the actual truck container number.";
     const IGNORED_UPLOADED_UNIT_CODES = new Set([
-      "000008",
-      "000012",
-      "000016",
+      ...SITELINK_PLACEHOLDERS,
       "DDRESS",
       "LINEBA",
       "SSITEA",
@@ -4495,6 +4521,7 @@
         ocrReviewInput.setCustomValidity(warning);
         const mismatch = isOcrContainerCode(code) && occupiedMaster.codes.length && !isMonthlyPhysicalMatch(code);
         const hint = document.getElementById("ocrReviewHint");
+        hint.classList.toggle("warning", Boolean(warning || mismatch));
         const text = warning || (mismatch ? code + " is missing from the list. " : "") + "Compare all six characters with the photo.";
         if (hint.textContent !== text) hint.textContent = text;
       }
@@ -5628,6 +5655,11 @@
         return false;
       }
 
+      if (SITELINK_PLACEHOLDERS.includes(code)) {
+        setStatus(placeholderWarning, "error");
+        if (!scannedCode) input.select();
+        return false;
+      }
       const existing = entries.find(item => item.code === code);
       if (existing) {
         const snapshot = captureAuditState();
@@ -5649,7 +5681,7 @@
         return false;
       }
 
-      const deletedMatch = deletedEntries.find(item => item.code === code);
+      const deletedMatch = latestDeletionsByCode(code).get(code);
       if (deletedMatch) {
         const snapshot = captureAuditState();
         if (validAuditCounter(duplicateBlocks + 1)) duplicateBlocks += 1;
@@ -6014,6 +6046,11 @@
         return;
       }
 
+      if (code !== item.code && SITELINK_PLACEHOLDERS.includes(code)) {
+        editMessage(placeholderWarning, "error");
+        editCode.select();
+        return;
+      }
       const activeDuplicate = entries.find(entry => entry.code === code && entry.sequence !== editingSequence);
       if (activeDuplicate) {
         editMessage("Edit not saved. " + code + " is already active as entry #" + activeDuplicate.sequence + ".", "error");
@@ -6022,7 +6059,7 @@
       }
 
       // A restored audit can contain a past deletion of this same container.
-      const deletedDuplicate = code !== item.code && deletedEntries.find(entry => entry.code === code);
+      const deletedDuplicate = code !== item.code && latestDeletionsByCode(code).get(code);
       if (deletedDuplicate) {
         editMessage("Edit not saved. " + code + " exists in Deleted Entries as entry #" + deletedDuplicate.sequence + ".", "error");
         editCode.select();
@@ -6396,6 +6433,24 @@
       return map;
     }
 
+    function auditTimestamp(value) {
+      if (!value) return -Infinity;
+      const stamp = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value).getTime();
+      return Number.isFinite(stamp) ? stamp : -Infinity;
+    }
+
+    function latestDeletionsByCode(onlyCode) {
+      // Older backups can contain several deletions for a container, in any order.
+      // Treat calendar dates as local and prefer the last record when times tie.
+      const latest = new Map();
+      for (const item of deletedEntries) {
+        if (onlyCode && item.code !== onlyCode) continue;
+        const previous = latest.get(item.code);
+        if (!previous || auditTimestamp(item.deletedAt) >= auditTimestamp(previous.deletedAt)) latest.set(item.code, item);
+      }
+      return latest;
+    }
+
     function uploadedDocumentRows() {
       const rawRows = Array.isArray(occupiedMaster.rawRows) ? occupiedMaster.rawRows : [];
       if (!rawRows.length) {
@@ -6504,11 +6559,7 @@
 
     function auditComparisonCombinedRows(comparison = occupiedComparison()) {
       const activeMap = comparison.activeByCode;
-      const deletedMap = new Map();
-      deletedEntries.forEach(item => {
-        const code = normalizeCode(item.code || "");
-        if (code && !deletedMap.has(code)) deletedMap.set(code, item);
-      });
+      const deletedMap = latestDeletionsByCode();
 
       const expectedMap = comparison.itemByCode;
       const allCodes = new Set([
@@ -6751,8 +6802,17 @@
       const flatCount = entries.filter(item => item.status === "Flat").length;
       const builtCount = entries.filter(item => item.status === "Built").length;
       const goodCount = entries.filter(item => item.condition === "Good").length;
-      const firstEntry = entries.length ? formatLocalTime(entries[0].timestamp) : "—";
-      const lastEntry = entries.length ? formatLocalTime(entries[entries.length - 1].timestamp) : "—";
+      // Imported rows may be out of order. Keep the scan and export order intact.
+      let earliest = Infinity, latest = -Infinity;
+      let firstStamp, lastStamp;
+      for (const { timestamp } of entries) {
+        const time = auditTimestamp(timestamp);
+        if (!Number.isFinite(time)) continue;
+        if (time < earliest) { earliest = time; firstStamp = timestamp; }
+        if (time > latest) { latest = time; lastStamp = timestamp; }
+      }
+      const firstEntry = formatLocalTime(firstStamp) || "—";
+      const lastEntry = formatLocalTime(lastStamp) || "—";
       return [
         "PACK RAT TAMPA INVENTORY ENTRY - DOUG SHELTON GEN 2 FINAL REPORT",
         "",
@@ -6780,7 +6840,7 @@
         "TIMEFRAME",
         "First Entry: " + firstEntry,
         "Last Entry: " + lastEntry,
-        "Last Saved: " + formatLocalTime(lastSavedAt),
+        "Last Saved: " + (formatLocalTime(lastSavedAt) || "—"),
         "",
         "NOTES",
         "Review the Scanned Units and Audit Comparison sheets for container-level notes."
@@ -7165,16 +7225,23 @@
       };
     }
 
-    async function saveRecoverySnapshot(reason, presetKey = selectedCloudPresetKey()) {
-      if (guardActiveWork() || presetKey !== selectedCloudPresetKey() || !ensureCurrentAudit(presetKey)) return false;
-      let backup;
+    // Capture the old audit before any in-memory changes. Replacement writes pass
+    // this copy to writeAudit so rotating the history rolls back on failure too.
+    function prepareRecoverySnapshot(reason, presetKey) {
+      if (guardActiveWork() || presetKey !== activeCloudPresetKey ||
+          presetKey !== selectedCloudPresetKey() || !ensureCurrentAudit(presetKey)) return null;
       try {
-        backup = buildRecoverySnapshot(reason, presetKey);
+        return buildRecoverySnapshot(reason, presetKey);
       } catch (error) {
         showWorkNotice(error.message, "warning");
-        return false;
+        return null;
       }
-      return appendAuditRecoveryCopy(presetKey, backup);
+    }
+
+    // A manual copy and a verified pre-clear copy must be readable independently.
+    async function saveRecoverySnapshot(reason, presetKey = selectedCloudPresetKey()) {
+      const backup = prepareRecoverySnapshot(reason, presetKey);
+      return backup ? appendAuditRecoveryCopy(presetKey, backup) : false;
     }
 
     function renderRecoveryStatus() {
@@ -7336,8 +7403,7 @@
         );
         if (!ok) return;
         if (!isSameAudit() || requireUnlocked("restore a recovery copy")) return;
-        const beforeRestore = buildRecoverySnapshot("BEFORE RESTORING A RECOVERY COPY", presetKey);
-        if (!await applyImportedData(data, { beforeRestore })) {
+        if (!await applyImportedData(data, "BEFORE RESTORING A RECOVERY COPY")) {
           restoreFeedback = ["Could not restore this recovery copy. Your audit is unchanged.", "error"];
           return;
         }
@@ -7708,6 +7774,15 @@
     const SIZE_HEADERS = new Set(["SIZE", "UNITSIZE", "CONTAINERSIZE"]);
     const TYPE_HEADERS = new Set(["TYPE", "UNITTYPE", "CONTAINERTYPE"]);
 
+    // Only the mapped SiteLink unit field may carry a single trailing asterisk.
+    // Leave source cells, manual scans and backup validation unchanged.
+    function siteLinkUnit(value) {
+      const text = String(value ?? "").trim().toUpperCase();
+      const marked = /^[A-Z0-9]{6}\*$/.test(text);
+      const code = marked ? text.slice(0, -1) : text;
+      return { code, marked, placeholder: SITELINK_PLACEHOLDERS.includes(code) };
+    }
+
     function findOccupiedColumns(rows) {
       for (let rowIndex = 0; rowIndex < Math.min(rows.length, 20); rowIndex++) {
         const header = rows[rowIndex].map(cell => normalizeUpperText(cell).replace(/[^A-Z0-9]/g, ""));
@@ -7723,7 +7798,8 @@
         const mapping = { rowIndex, unitColumn, typeColumns, typeColumn: typeColumns[0] ?? -1 };
         for (let i = rowIndex + 1; i < rows.length; i++) {
           const row = rows[i];
-          if (!row[unitColumn] || normalizeCode(row[unitColumn]).startsWith("ZM")) continue;
+          const { code, placeholder } = siteLinkUnit(row[unitColumn]);
+          if (!code || placeholder || code.startsWith("ZM")) continue;
           const usable = typeColumns.map(index => normalizeOccupiedTypeSize(row[index])).filter(size => CONTAINER_SIZES.includes(size));
           if (new Set(usable).size > 1) {
             mapping.prompt = "The size columns disagree on row " + (i + 1) + ". Choose the correct size column.";
@@ -7747,6 +7823,8 @@
       let invalid = 0;
       let duplicates = 0;
       let ignored = 0;
+      let placeholders = 0;
+      let markedUnits = 0;
       const reject = reason => {
         invalid++;
         if (problems.length < 3) problems.push(reason);
@@ -7761,12 +7839,18 @@
         for (let i = rowIndex + 1; i < rows.length; i++) {
           const row = rows[i];
           if (!row.some(cell => String(cell ?? "").trim())) continue;
-          const code = String(row[unitColumn] ?? "").trim().toUpperCase();
-          const where = (sheets.length > 1 ? "Sheet " + (sheetIndex + 1) + ", " : "") + "row " + (i + 1);
-          if (!isValid(code) || !isUploadedInventoryCode(code)) {
-            reject(where + " has an invalid unit number (" + (code.slice(0, 28) || "blank") + ").");
+          const { code, marked, placeholder } = siteLinkUnit(row[unitColumn]);
+          if (placeholder) {
+            placeholders++;
             continue;
           }
+          const where = (sheets.length > 1 ? "Sheet " + (sheetIndex + 1) + ", " : "") + "row " + (i + 1);
+          if (!isValid(code) || !isUploadedInventoryCode(code)) {
+            const original = String(row[unitColumn] ?? "").trim();
+            reject(where + " has an invalid unit number (" + (original.slice(0, 28) || "blank") + ").");
+            continue;
+          }
+          if (marked) markedUnits++;
           const sizeIndex = typeColumns.find(index => CONTAINER_SIZES.includes(normalizeOccupiedTypeSize(row[index]))) ?? typeColumn;
           const rawType = String(row[sizeIndex] ?? "").trim().toUpperCase();
           const type = normalizeOccupiedTypeSize(rawType, code);
@@ -7783,13 +7867,16 @@
         }
       });
       const items = [...found.values()].sort((a, b) => a.code.localeCompare(b.code));
+      const notes = [];
+      if (placeholders) notes.push("Skipped " + placeholders + (placeholders === 1 ? " row" : " rows") + " with no assigned truck container number.");
+      if (markedUnits) notes.push("Kept " + markedUnits + " marked " + (markedUnits === 1 ? "unit" : "units") + " without the trailing *. The original rows are preserved.");
       if (ignored) warnings.push(ignored + " sheet(s) without a unique unit column will be skipped.");
       if (duplicates) warnings.push(duplicates + " repeated row(s) will be counted once.");
       const unusual = items.filter(item => !isOcrContainerCode(item.code));
       if (unusual.length) warnings.push("Check " + unusual.length + " unusual number(s) including " + unusual.slice(0, 3).map(item => item.code).join(", ") + ".");
       const unknownSizes = items.filter(item => !CONTAINER_SIZES.includes(item.type));
       if (unknownSizes.length) warnings.push("No size comparison for " + unknownSizes.length + " missing or unrecognized size(s).");
-      return { items, warnings, invalid, problems };
+      return { items, notes, warnings, invalid, problems };
     }
 
     let inventoryColumnPicker = null;
@@ -7814,7 +7901,7 @@
         size.prepend(new Option("Choose the size column", ""));
         size.value = "";
       }
-      hasHeader.checked = Boolean(detected) || !rows[first].some(cell => isOcrContainerCode(cell));
+      hasHeader.checked = Boolean(detected) || !rows[first].some(cell => isOcrContainerCode(siteLinkUnit(cell).code));
       panel.hidden = false;
       (detected ? size : unit).focus();
       return new Promise(resolve => {
@@ -7927,6 +8014,71 @@
       });
     }
 
+    function siteLinkAuditHint(fileName, sheets, mappings, presetKey) {
+      // A re-export can have a generic file name but still name its original
+      // SiteLink report above the column headers. Never infer from unit data.
+      const names = [fileName];
+      sheets.forEach((rows, index) => {
+        const first = rows[0];
+        if (mappings[index]?.rowIndex > 0 && normalizeUpperText(first?.[0]).trim() === "UPLOADED FILE") {
+          names.push(first[1]);
+        }
+      });
+      const expected = presetKey === "tampa" ? "tampa_vacant" : "tampa";
+      const label = expected === "tampa_vacant" ? "Vacant Units" : "Occupied Units";
+      const pattern = expected === "tampa_vacant" ? /\bvacant units?\b/i : /\boccupied units?\b/i;
+      if (!names.some(name => pattern.test(String(name).replace(/[_-]+/g, " ")))) return "";
+      return "This file says " + label + ". You selected " + CLOUD_PRESETS[presetKey].label +
+        ". Cancel to choose " + CLOUD_PRESETS[expected].label + " before uploading.";
+    }
+
+    function readSiteLinkWorkbook(workbook, sheets, sourceSheets, rawRows) {
+      // A final audit has container columns on several tabs, including extra
+      // scans and deletions. Only its original document defines the next list.
+      const names = workbook.SheetNames;
+      const original = "Full Uploaded Document";
+      const hasReport = ["Audit Comparison", "Final Report", "Scanned Units"]
+        .filter(name => names.includes(name)).length >= 2;
+      const source = workbook.Sheets[original];
+      const wrapped = source?.A1?.v === "UPLOADED FILE" && source?.A2?.v === "IMPORTED";
+      const missing = "This report has no saved inventory list. Choose the original SiteLink file. Your current list and scans are unchanged.";
+      if (hasReport && !source) throw new Error(missing);
+      const useOriginal = hasReport || wrapped;
+      for (const name of useOriginal ? [original] : names) {
+        const sheet = workbook.Sheets[name];
+        const read = raw => inventoryXlsxReader.utils.sheet_to_json(sheet, { header: 1, defval: "", raw });
+        const values = read(true);
+        const display = read(false);
+        if (wrapped && (values.length <= 3 || /^(?:NO UPLOADED DOCUMENT|FULL UPLOADED DOCUMENT WAS NOT SAVED)/i.test(values[3]?.[0]))) {
+          throw new Error(missing);
+        }
+        // Drop only the report's own three-line cover on a round trip. This
+        // prevents another cover from accumulating with each monthly export.
+        const start = hasReport && wrapped ? 3 : 0;
+        if (rawRows.length) rawRows.push([]);
+        if (!start) rawRows.push(["SHEET: " + normalizeUpperText(name)]);
+        for (let i = start; i < values.length; i++) rawRows.push(values[i]);
+
+        // Excel exports put the original tabs in a single sheet, separated
+        // by a blank row and a sheet label. Detect each unit column separately.
+        // Keep the cover in the preview to check the original audit name and
+        // report the row numbers shown in Excel.
+        let from = 0;
+        if (wrapped) {
+          for (let i = 4; i < display.length; i++) {
+            if (!/^SHEET: .+/i.test(display[i][0]) || display[i].slice(1).some(Boolean) ||
+                display[i - 1].some(Boolean)) continue;
+            sourceSheets.push(values.slice(from, i));
+            sheets.push(display.slice(from, i));
+            from = i + 1;
+          }
+        }
+        sourceSheets.push(values.slice(from));
+        sheets.push(display.slice(from));
+      }
+      return useOriginal && names.length > 1;
+    }
+
     async function importOccupiedList(file) {
       if (!file) return;
       inventoryColumnPicker?.();
@@ -7945,6 +8097,7 @@
         const sheets = [];
         const sourceSheets = [];
         const rawRows = [];
+        let reportSource = false;
         const name = file.name.toLowerCase();
         if (name.endsWith(".csv")) {
           const rows = parseCsv(await readFileAsText(file));
@@ -7953,15 +8106,7 @@
         } else if (name.endsWith(".xlsx")) {
           const buffer = await readFileAsArrayBuffer(file);
           const workbook = inventoryXlsxReader.read(buffer, { type: "array" });
-          workbook.SheetNames.forEach(sheetName => {
-            const sheet = workbook.Sheets[sheetName];
-            const sheetRows = inventoryXlsxReader.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-            sourceSheets.push(sheetRows);
-            sheets.push(inventoryXlsxReader.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false }));
-            if (rawRows.length) rawRows.push([]);
-            rawRows.push(["SHEET: " + normalizeUpperText(sheetName)]);
-            for (const row of sheetRows) rawRows.push(row);
-          });
+          reportSource = readSiteLinkWorkbook(workbook, sheets, sourceSheets, rawRows);
         } else {
           throw new Error("Choose an XLSX or CSV file.");
         }
@@ -7987,7 +8132,7 @@
           renderOccupiedAudit();
           return;
         }
-        const { items, warnings, invalid, problems } = inventoryListPreview(sheets, mappings);
+        const { items, notes, warnings, invalid, problems } = inventoryListPreview(sheets, mappings);
         if (invalid) {
           throw new Error(invalid + " row(s) need correction. " + problems.join(" ") + " Correct the file and upload again. Your current list was kept.");
         }
@@ -8004,34 +8149,35 @@
           }
         });
         const sample = items.slice(0, 4).map(item => item.code + (item.type ? " (" + item.type + ")" : "")).join(", ");
+        const hint = siteLinkAuditHint(file.name, sheets, mappings, presetKey);
         const message = [
+          hint,
           "Review inventory list for " + cloudSettings().label,
           file.name + " · " + items.length + " unique containers",
+          reportSource ? "Using only Full Uploaded Document. Previous scans, photos and deletions are excluded." : "",
           sample + (items.length > 4 ? " …" : ""),
+          ...notes,
           ...warnings,
           previousMaster.codes.length ? "This replaces the current list of " + previousMaster.codes.length + " expected containers." : "",
           "All " + entries.length + " current scans will be kept. Load this list?"
         ].filter(Boolean).join("\n\n");
         if (!confirm(message)) {
-          setAuditDocumentStatus("Upload canceled. Your list and scans are unchanged.", "info");
+          setAuditDocumentStatus("Upload canceled. Your list and scans are unchanged." +
+            (hint ? " Check the branch and audit type at the top before uploading again." : ""), "info");
           (occupiedMaster.codes.length ? changeListBtn : chooseOccupiedFileBtn).focus();
           return;
-        }
-        if (!await saveRecoverySnapshot("BEFORE UPLOADED DOCUMENT REPLACEMENT")) {
-          throw new Error("A recovery copy could not be saved, so the current uploaded document was kept.");
         }
         if (request !== occupiedImportRequest || presetKey !== selectedCloudPresetKey()) return;
         if (occupiedMaster !== previousMaster) throw new Error("The inventory list changed. Choose the file again.");
         if (guardActiveWork(setAuditDocumentStatus) || requireUnlocked("replace the uploaded document", setAuditDocumentStatus)) return;
-        occupiedMaster = {
+        const nextMaster = {
           fileName: normalizeUpperText(file.name),
           importedAt: new Date().toISOString(),
           codes: items.map(item => item.code),
           items,
           rawRows
         };
-        if (!await saveOccupiedMaster()) {
-          occupiedMaster = previousMaster;
+        if (!await replaceOccupiedMaster(nextMaster, "BEFORE UPLOADED DOCUMENT REPLACEMENT")) {
           throw new Error("The document was read, but this device could not safely save it.");
         }
         occupiedFileInput.value = "";
@@ -8066,24 +8212,13 @@
       const ok = confirm("Remove the uploaded document for " + settings.label + " from this device?\n\n" +
         (previousMaster.fileName || "SiteLink list") + "\n\nYour scans, notes, photos and cloud data will stay unchanged.");
       if (!ok) return;
-      let beforeRestore;
-      try {
-        beforeRestore = buildRecoverySnapshot("BEFORE UPLOADED DOCUMENT REMOVAL", settings.key);
-      } catch (error) {
-        show(error.message, "error");
-        return;
-      }
       occupiedImportRequest += 1;
       inventoryColumnPicker?.();
-      // Commit the copy, any rotation of older copies, and the empty list together.
-      occupiedMaster = emptyOccupiedMaster();
-      if (!await saveEntries(settings.key, { includeOccupiedMaster: true, beforeRestore })) {
-        occupiedMaster = previousMaster;
+      if (!await replaceOccupiedMaster(emptyOccupiedMaster(), "BEFORE UPLOADED DOCUMENT REMOVAL")) {
         render();
         show("The uploaded document could not be removed. It is still saved on this device.", "error");
         return;
       }
-      chosenRecoveryId = "";
       occupiedFileInput.value = "";
       setAuditDocumentStatus("");
       render();
@@ -8838,10 +8973,9 @@
       };
     }
 
-    function cloudLoadStillCurrent(snapshot, showStatus, savedRecovery = false) {
-      // A successful recovery-only write advances the local database revision once.
+    function cloudLoadStillCurrent(snapshot, showStatus) {
       if (snapshot.preset !== selectedCloudPresetKey() || snapshot.preset !== activeCloudPresetKey ||
-          inventoryStorage.getAuditRevision(snapshot.preset) !== snapshot.revision + Number(savedRecovery) ||
+          inventoryStorage.getAuditRevision(snapshot.preset) !== snapshot.revision ||
           cloudSaveSignature() !== snapshot.signature || currentEntryForm() !== snapshot.draft ||
           occupiedImportRequest !== snapshot.listRequest || importPreviewRequest !== snapshot.fileRequest) {
         showStatus("Cloud load stopped. This audit or draft changed while loading. Your changes were kept. Review them before trying again.", "warning");
@@ -8850,25 +8984,29 @@
       return cloudReplacementReady(showStatus);
     }
 
-    function readOlderCloudList(master) {
-      if (!master || !Array.isArray(master.codes) || !master.codes.length ||
-          (master.items !== undefined && !Array.isArray(master.items))) {
+    function withoutLegacyPlaceholders(master) {
+      // An older parser included all three placeholders as container numbers.
+      // Only recognize that specific pattern in both arrays. Preserve rawRows.
+      if (!Array.isArray(master.codes) || !Array.isArray(master.items)) return master;
+      const hasEachPlaceholderOnce = codes => SITELINK_PLACEHOLDERS.every(value => codes.filter(code => code === value).length === 1);
+      if (!hasEachPlaceholderOnce(master.codes) || !hasEachPlaceholderOnce(master.items.map(item => item?.code))) return master;
+      const codes = master.codes.filter(code => !SITELINK_PLACEHOLDERS.includes(code));
+      const items = master.items.filter(item => !SITELINK_PLACEHOLDERS.includes(item?.code));
+      // Leave malformed lists intact for the caller's normal validation and recovery.
+      const remaining = new Set(codes.map(normalizeCode));
+      if (!codes.length || remaining.size !== codes.length || codes.length !== items.length ||
+          items.some(item => !remaining.delete(normalizeCode(item?.code || item?.unitName || item?.UnitName)))) return master;
+      return { ...master, codes, items };
+    }
+
+    function readOlderCloudList(source) {
+      if (!source || !Array.isArray(source.codes) || !source.codes.length ||
+          (source.items !== undefined && !Array.isArray(source.items))) {
         throw new Error("The older cloud list is incomplete");
       }
-      // An older parser included all three size headings as container numbers.
-      // Only recognize that specific pattern in both arrays. Preserve rawRows.
-      const headings = ["000008", "000012", "000016"];
-      const hasEachHeadingOnce = codes => headings.every(heading => codes.filter(code => code === heading).length === 1);
-      let listNotice = "";
-      if (master.items && hasEachHeadingOnce(master.codes) && hasEachHeadingOnce(master.items.map(item => item?.code))) {
-        master = {
-          ...master,
-          codes: master.codes.filter(code => !headings.includes(code)),
-          items: master.items.filter(item => !headings.includes(item?.code))
-        };
-        if (!master.items.length) throw new Error("This older list contains no matching container rows.");
-        listNotice = "Older list: the count excludes size rows 000008, 000012 and 000016. Check the date and count before continuing.";
-      }
+      const master = withoutLegacyPlaceholders(source);
+      const listNotice = master !== source ?
+        "The count excludes placeholders 000008, 000012 and 000016. Check the date and count before continuing." : "";
       if (!master.codes.length || !master.codes.every(code => typeof code === "string" && isUploadedInventoryCode(code))) {
         throw new Error("The older cloud list has missing or invalid container numbers");
       }
@@ -8939,24 +9077,14 @@
       if (!cloudLoadStillCurrent(snapshot, showStatus)) return false;
       const reason = history ? "BEFORE CLOUD HISTORY RESTORE" :
         data.entries ? "BEFORE CLOUD AUDIT LOAD" : "BEFORE CLOUD INVENTORY LIST LOAD";
-      if (!await saveRecoverySnapshot(reason, settings.key)) {
-        showStatus("A recovery copy could not be saved. Your device audit was kept.", "error");
-        return false;
-      }
-      if (!cloudLoadStillCurrent(snapshot, showStatus, true)) return false;
       if (data.entries) {
-        if (!await applyImportedData(data, { skipRecoverySnapshot: true })) {
+        if (!await applyImportedData(data, reason)) {
           showStatus("The cloud audit could not be safely stored. Your device audit was kept.", "error");
           return false;
         }
-      } else {
-        const previousMaster = occupiedMaster;
-        occupiedMaster = data.occupiedMaster;
-        if (!await saveOccupiedMaster()) {
-          occupiedMaster = previousMaster;
-          showStatus("The cloud list could not be saved. Your current list was kept.", "error");
-          return false;
-        }
+      } else if (!await replaceOccupiedMaster(data.occupiedMaster, reason)) {
+        showStatus("The cloud list could not be saved. Your current list was kept.", "error");
+        return false;
       }
       occupiedImportRequest += 1;
       inventoryColumnPicker?.();
@@ -9176,7 +9304,7 @@
 
     function buildAuditDiscrepancyRows(comparison) {
       const activeByCode = comparison.activeByCode;
-      const deletedByCode = new Map(deletedEntries.map(entry => [entry.code, entry]));
+      const deletedByCode = latestDeletionsByCode();
       return [
         ...comparison.missingExpected.map(code => {
           const expectedSize = comparison.itemByCode.get(code)?.type;
@@ -9391,6 +9519,7 @@
       if (!source || ["items", "codes", "rawRows"].some(key => source[key] !== undefined && !Array.isArray(source[key]))) {
         throw new Error("The transferred inventory list is incomplete.");
       }
+      source = withoutLegacyPlaceholders(source);
       const items = source.items || [];
       const codes = source.codes || [];
       const validNumber = value => (typeof value === "string" || Number.isSafeInteger(value)) && isUploadedInventoryCode(value);
@@ -9407,16 +9536,12 @@
     }
 
     async function applyPhoneTransfer(data) {
-      if (!await saveRecoverySnapshot("BEFORE PHONE TRANSFER")) return false;
-      const snapshot = captureAuditState();
-      occupiedMaster = data.occupiedMaster;
-      const saveOk = await saveEntries(selectedCloudPresetKey(), { includeOccupiedMaster: true });
-      if (!saveOk) restoreAuditState(snapshot);
+      const saveOk = await replaceOccupiedMaster(data.occupiedMaster, "BEFORE PHONE TRANSFER");
       render();
       return saveOk;
     }
 
-    async function applyImportedData(data, options = {}) {
+    async function applyImportedData(data, reason = "BEFORE AUDIT REPLACEMENT") {
       const presetKey = selectedCloudPresetKey();
       if (editLocked || guardActiveWork() || guardUnfinishedEntry(showWorkNotice) || !ensureCurrentAudit(presetKey)) return false;
       if (data.backupType === PORTABLE_BACKUP_TYPE && data.auditPreset !== presetKey) {
@@ -9427,9 +9552,8 @@
         setStatus("The backup has invalid or duplicate entries. The current audit was kept.", "error");
         return false;
       }
-      if (!options.beforeRestore && !options.skipRecoverySnapshot && !await saveRecoverySnapshot("BEFORE AUDIT REPLACEMENT", presetKey)) return false;
-      if (presetKey !== selectedCloudPresetKey() || editLocked || guardActiveWork() ||
-          guardUnfinishedEntry(showWorkNotice) || !ensureCurrentAudit(presetKey)) return false;
+      const beforeRestore = prepareRecoverySnapshot(reason, presetKey);
+      if (!beforeRestore) return false;
       const snapshot = captureAuditState();
       entries = data.entries || [];
       deletedEntries = data.deletedEntries || [];
@@ -9449,7 +9573,7 @@
       }
 
       const saveOk = await saveEntries(presetKey, {
-        includeOccupiedMaster: Boolean(data.occupiedMaster), replaceAudit: true, beforeRestore: options.beforeRestore
+        includeOccupiedMaster: Boolean(data.occupiedMaster), replaceAudit: true, beforeRestore
       });
       if (!saveOk) restoreAuditState(snapshot);
       else {
@@ -9821,14 +9945,14 @@
         if (!confirm("Add " + incoming.entries.length + " active and " + incoming.deletedEntries.length +
           " deleted entries to " + cloudSettings().label + "? Existing entries, photos and list stay. Spreadsheet images will not be imported.")) return;
         const error = await commitFileImport(async () => {
-          if (!await saveRecoverySnapshot("BEFORE ADDING SPREADSHEET ENTRIES")) {
-            return "Could not save a recovery copy. No entries were added.";
-          }
+          const presetKey = selectedCloudPresetKey();
+          const beforeRestore = prepareRecoverySnapshot("BEFORE ADDING SPREADSHEET ENTRIES", presetKey);
+          if (!beforeRestore) return "Could not save a recovery copy. No entries were added.";
           const before = captureAuditState();
           const addRows = rows => rows.map(row => ({ ...row, sequence: nextSequence++ }));
           entries = entries.concat(addRows(incoming.entries));
           deletedEntries = deletedEntries.concat(addRows(incoming.deletedEntries));
-          if (await saveEntries()) return "";
+          if (await saveEntries(presetKey, { beforeRestore })) return "";
           restoreAuditState(before);
           render();
           return "Import could not be saved. Previous entries were kept.";
@@ -11116,7 +11240,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v114 · " + label;
+      offlineBadge.textContent = "v120 · " + label;
       offlineBadge.className = "badge " + state;
     }
 

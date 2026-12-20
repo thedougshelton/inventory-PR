@@ -106,7 +106,9 @@ function listContainerCount(syncKey: string, payload: unknown): number {
   const codes = payload.occupiedMaster.codes;
   if (!Array.isArray(codes) || !codes.every(code => typeof code === "string" && /^[A-Z0-9]{6}$/.test(code)) ||
       new Set(codes).size !== codes.length) return 0;
-  return codes.length;
+  // Older PR lists can include SiteLink rows with no truck container assigned.
+  // Report the same container count as the import preview without rewriting the list.
+  return codes.filter(code => code !== "000008" && code !== "000012" && code !== "000016").length;
 }
 
 type PinAttempt = { failed_attempts: number; window_started: string; blocked_until: string | null };

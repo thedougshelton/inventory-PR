@@ -587,13 +587,14 @@ test("unlocking on a phone returns to scanning with the original entries and no 
   assert.deepEqual(cloud.calls, []);
 });
 
-async function reviewCameraCode({ page, click }, code) {
+async function reviewCameraCode({ page, click }, code, beforeSave) {
   const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("chooseContainerOcrPhotoBtn")]);
   await chooser.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
   await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
   await page.evaluate(value => showOcrReview(value, "Check the number.", "warning"), code);
   await page.waitForFunction(() => !ocrCropState.draftPending);
+  if (beforeSave) await beforeSave();
   await click("ocrUseVerifiedBtn");
   await page.waitForFunction(() => !ocrSavingEntry);
 }
@@ -610,7 +611,11 @@ test("camera confirmation preserves inventory warnings, manual drafts and focus 
   await id("containerInput").fill("D11111");
   await page.context().setOffline(true);
   for (const [code, reason] of [["D12345", /expected 16 ft.*12 ft/i], ["D12346", /not on inventory/i]]) {
-    await reviewCameraCode(device, code);
+    await reviewCameraCode(device, code, async () => {
+      const hint = id("ocrReviewHint");
+      assert.equal(await hint.evaluate(node => node.classList.contains("warning")), code === "D12346");
+      if (code === "D12346") assert.match(await hint.textContent(), /D12346 is missing from the list/);
+    });
     assert.match(await id("ocrStatus").getAttribute("class"), /warning/);
     const message = await id("ocrStatus").textContent();
     assert.match(message, /saved.*on this device/i);
@@ -942,6 +947,198 @@ test("discrepancy page buttons bring the first new row into view in both directi
   await checkPage("auditDiscrepancyPrevious", "D10025");
   await checkPage("auditDiscrepancyPrevious", "D10000");
   assert.ok(await id("auditDiscrepancyPrevious").isDisabled());
+});
+
+test("SiteLink imports count the current rows and keep starred numbers and original cells across list changes", async t => {
+  const { page, id, add, codes, cloud, expand } = await setup(t, { viewport: { width: 1180, height: 850 } });
+  await add("D24680");
+  await expand("auditDocumentDetails");
+  const upload = async (count, report) => {
+    const buffer = await page.evaluate(({ count, report }) => {
+      const x = inventoryXlsxReader;
+      const book = x.utils.book_new();
+      const rows = [
+        ["UPLOADED FILE", report], ["IMPORTED", "2026-07-15"], [], ["SHEET: SHEET1"],
+        ["SiteID", "Type", "Unit", "Size", "Notes"],
+        ["1", "08 FT PMSU", "000008", "8x8"],
+        ["1", "08 FT PMSU", "D24680*", "8x8", "unrelated *"],
+        ["1", "12 FT PMSU", "001234*", "8x12"],
+        ["1", "16 FT PMSU", "ZM1251*", "8x16"]
+      ];
+      for (let n = 0; n < count - 3; n++) {
+        if (n === 1) rows.push(["1", "12 FT PMSU", "000012", "8x12"]);
+        rows.push(["1", "16 FT PMSU", String(700000 + n) + (n % 7 ? "" : "*"), "8x16"]);
+      }
+      rows.push(["1", "16 FT PMSU", "000016", "8x16"]);
+      x.utils.book_append_sheet(book, x.utils.aoa_to_sheet(rows), "Full Uploaded Document");
+      return x.write(book, { type: "base64", bookType: "xlsx" });
+    }, { count, report });
+    await id("occupiedFileInput").setInputFiles({
+      name: "Monthly.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from(buffer, "base64")
+    });
+  };
+  for (const count of [4, 1439, 37]) {
+    await upload(count, "Tampa - Occupied Units.xlsx");
+    await page.waitForFunction(n => occupiedMaster.codes.length === n && !auditWritePending, count);
+    assert.equal(await id("listTotalMetric").textContent(), String(count));
+    assert.match(cloud.lastConfirmation, new RegExp(count + " unique containers"));
+    assert.match(cloud.lastConfirmation, /Skipped [23] rows with no assigned truck container number/);
+    assert.doesNotMatch(cloud.lastConfirmation, /file says/i);
+    assert.ok(await id("sendListBtn").isEnabled());
+    assert.deepEqual(await codes(), ["D24680"]);
+  }
+  cloud.cancel = true;
+  await upload(9, "Tampa - Vacant Units.xlsx");
+  await page.waitForFunction(() => /upload canceled/i.test(auditDocumentStatus.textContent));
+  assert.match(cloud.lastConfirmation, /Vacant Units.*Tampa Occupied Audit.*Tampa Vacant Unit Audit/);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D24680"]);
+  assert.equal(await id("listTotalMetric").textContent(), "37");
+  const result = await page.evaluate(() => {
+    const backup = buildFullAuditBackup().occupiedMaster;
+    const raw = buildAuditWorkbook().Sheets["Full Uploaded Document"];
+    return {
+      matches: ["D24680", "001234", "ZM1251", "700000", "000008", "000012", "000016", "701000"].map(isMonthlyPhysicalMatch),
+      starred: backup.codes.filter(code => code.includes("*")),
+      source: backup.rawRows.filter(row => row[2] === "D24680*").length,
+      original: [raw.C10.v, raw.C11.v, raw.E11.v]
+    };
+  });
+  assert.deepEqual(result, {
+    matches: [true, true, true, true, false, false, false, false],
+    starred: [], source: 1, original: ["000008", "D24680*", "unrelated *"]
+  });
+});
+
+test("SiteLink skips repeated unassigned placeholders and accepts one terminal star in the unit column", async t => {
+  const { page, id, cloud } = await setup(t);
+  const file = rows => id("occupiedFileInput").setInputFiles({
+    name: "occupied_units.csv", mimeType: "text/csv", buffer: Buffer.from("Unit,Size,Type,Notes\n" + rows.join("\n"))
+  });
+  await file(["000008,8,12,", "D12345*,16,16,", "000012,12,12,", "000016,16,16,", "D12345,16,16,",
+    " 000008 ,8,8,", "000012*,8,12,", "001236,12,12,000012", "000016,16,16,"]);
+  await page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  assert.match(cloud.lastConfirmation, /Skipped 6 rows with no assigned truck container number/);
+  assert.match(cloud.lastConfirmation, /Kept 1 marked unit /);
+  assert.match(cloud.lastConfirmation, /1 repeated row/);
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["001236", "D12345"]);
+  assert.deepEqual(await page.evaluate(() => ({
+    listed: listTotalMetric.textContent,
+    expected: occupiedComparison().expected.length,
+    sourceRows: occupiedMaster.rawRows.length,
+    backup: buildFullAuditBackup().occupiedMaster.codes
+  })), { listed: "2", expected: 2, sourceRows: 10, backup: ["001236", "D12345"] });
+  const before = await page.evaluate(() => inventoryStorage.getAuditRevision(activeCloudPresetKey));
+  await file(["000012,12,12,", "D12345*,12,12,", "D12345,16,16,", "D1234*,16,16,",
+    "D12345**,16,16,", "D12*345,16,16,", "D123456,16,16,", "STATUS,16,16,", ",16,16,D55555"]);
+  await page.waitForFunction(() => /7 row\(s\) need correction/i.test(auditDocumentStatus.textContent));
+  assert.match(await id("auditDocumentStatus").textContent(), /row 4 conflicts.*row 5.*row 6/i);
+  await file(["000008,8,8,", "000016,16,16,"]);
+  await page.waitForFunction(() => /no units found/i.test(auditDocumentStatus.textContent));
+  assert.equal(await page.evaluate(() => inventoryStorage.getAuditRevision(activeCloudPresetKey)), before);
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["001236", "D12345"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("A previous Excel report supplies only the original SiteLink rows, never scans, photos or deletions", async t => {
+  const source = await setup(t);
+  const { page, id, cloud, add, codes } = await setup(t);
+  await add("D60100");
+  const upload = async buffer => id("occupiedFileInput").setInputFiles({
+    name: "previous.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer
+  });
+  const report = async device => Buffer.from(await device.page.evaluate(() =>
+    XLSX.write(buildAuditWorkbook(), { type: "base64", bookType: "xlsx" })), "base64");
+  await source.add("D60111");
+  await source.add("D60112");
+  await source.expand("activeEntriesDetails");
+  await source.page.getByRole("button", { name: "Delete D60112", exact: true }).click();
+  await source.click("confirmDeleteBtn");
+  const noList = await report(source);
+  await source.id("occupiedFileInput").setInputFiles({
+    name: "Yard.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\n000008,8\nD60111,16\nD60113*,12")
+  });
+  await source.page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
+  const noPhoto = await report(source);
+  await source.add("D61999");
+  await supplyCameraPhoto(source, "takeUnitPhotoBtn", "unitPhotoInput");
+  await source.page.waitForFunction(() => !attachingPhoto && entries.at(-1).photoDataUrl && !auditWritePending);
+  const withPhoto = await report(source);
+  for (const file of [withPhoto, noPhoto]) {
+    cloud.lastConfirmation = "";
+    await upload(file);
+    await page.waitForFunction(() => !auditWritePending && !occupiedFileInput.value);
+    assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["D60111", "D60113"]);
+    assert.match(cloud.lastConfirmation, /Full Uploaded Document/i);
+    assert.deepEqual(await codes(), ["D60100"]);
+    assert.equal(await page.evaluate(() => occupiedMaster.rawRows.some(r => r.includes("D61999"))), false);
+  }
+  const saved = await page.evaluate(() => occupiedMaster);
+  await upload(noList);
+  await page.waitForFunction(() => /original SiteLink file/i.test(auditDocumentStatus.textContent));
+  assert.deepEqual(await page.evaluate(() => occupiedMaster), saved);
+  assert.deepEqual(await codes(), ["D60100"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("Reusing a final report keeps multiple original SiteLink sheets separate over repeated exports", async t => {
+  const { page, id, cloud, codes } = await setup(t);
+  let data = await page.evaluate(() => {
+    const book = XLSX.utils.book_new();
+    const sheet = rows => XLSX.utils.aoa_to_sheet(rows);
+    XLSX.utils.book_append_sheet(book, sheet([["Unit", "Type"], ["D60101", "8 ft"]]), "East");
+    XLSX.utils.book_append_sheet(book, sheet([["Description"], ["No unit data"]]), "Info");
+    XLSX.utils.book_append_sheet(book, sheet([["Size", "Unit Number"], [12, "000012"], [16, "ZM1821*"]]), "West");
+    return XLSX.write(book, { bookType: "xlsx", type: "base64" });
+  });
+  let initialRowCount;
+  for (let i = 0; i < 3; i++) {
+    const revision = await page.evaluate(() => inventoryStorage.getAuditRevision(activeCloudPresetKey));
+    await id("occupiedFileInput").setInputFiles({
+      name: i ? "Previous.xlsx" : "Tampa Vacant Units.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(data, "base64")
+    });
+    await page.waitForFunction(rev => !auditWritePending && inventoryStorage.getAuditRevision(activeCloudPresetKey) > rev, revision);
+    if (i < 2) assert.match(cloud.lastConfirmation, /file says Vacant Units/);
+    const result = await page.evaluate(() => ({
+      items: occupiedMaster.items.map(item => [item.code, item.type]),
+      rows: occupiedMaster.rawRows.length,
+      report: XLSX.write(buildAuditWorkbook(), { bookType: "xlsx", type: "base64" })
+    }));
+    assert.deepEqual(result.items, [["D60101", "8 ft"], ["ZM1821", "ZM"]]);
+    if (!i) initialRowCount = result.rows;
+    assert.equal(result.rows, initialRowCount);
+    data = result.report;
+  }
+  assert.deepEqual(await codes(), []);
+});
+
+test("The three unassigned SiteLink numbers cannot become new scans through typing or editing", async t => {
+  const { page, id, expand, click, add, codes, cloud } = await setup(t);
+  await add("D66421");
+  await click("entryModeBtn");
+  await id("notesInput").fill("KEEP THIS DRAFT");
+  for (const value of ["000008", "000012", "000016"]) {
+    await id("containerInput").fill(value);
+    await click("addBtn");
+    assert.deepEqual(await codes(), ["D66421"]);
+    assert.match(await id("status").textContent(), /placeholder/i);
+    assert.equal(await id("notesInput").inputValue(), "KEEP THIS DRAFT");
+  }
+  await click("entryModeBtn");
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Edit D66421", exact: true }).click();
+  await id("editCode").fill("000012");
+  await click("saveEditBtn");
+  assert.match(await id("editFeedback").textContent(), /placeholder/i);
+  await id("editCode").fill("D66422");
+  await click("saveEditBtn");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D66422"]);
+  assert.deepEqual(cloud.calls, []);
 });
 
 test("SiteLink Excel preserves displayed IDs, uses usable sizes and builds one consistent comparison", async t => {
@@ -2077,6 +2274,61 @@ test("two browsers exchange scans, locked reports and prior versions through the
   assert.equal(await pc.id("cloudSaveBadge").textContent(), "Saved on device · Cloud save needed");
 });
 
+for (const listOnly of [false, true]) {
+  test("failed cloud replacements preserve all five recovery copies and local work (" + (listOnly ? "list" : "audit") + ")", async t => {
+    const { page, id, add, click, codes, expand } = await setup(t);
+    const upload = async code => {
+      await id("occupiedFileInput").setInputFiles({
+        name: code + ".csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\n" + code + ",12\n")
+      });
+      await page.waitForFunction(code => occupiedMaster.codes[0] === code && !auditWritePending, code);
+    };
+    await upload("D88888");
+    if (!listOnly) await add("D88888");
+    await click(listOnly ? "sendListBtn" : "saveCloudBtn");
+    await upload("D88889");
+    await add("D88889");
+    if (listOnly) await click("switchDeviceBtn");
+    const load = listOnly ? "loadListBtn" : "loadCloudCombinedBtn";
+    const snapshot = () => page.evaluate(() => ({ entries, deletedEntries, occupiedMaster }));
+    const copies = () => page.evaluate(() => inventoryStorage.getRecoveryCopies(activeCloudPresetKey));
+    const before = await snapshot();
+    for (let n = 1; n <= 5; n++) assert.ok(await page.evaluate(n => saveRecoverySnapshot("USER COPY " + n), n));
+    const history = await copies();
+    assert.equal(history.length, 5);
+
+    // Fail the replacement write after any pending recovery insert and eviction.
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      const key = occupiedMasterStorageKey();
+      IDBObjectStore.prototype.put = function (...args) {
+        if (this.name === "audits" && JSON.parse(args[0].values[key]).codes[0] === "D88888") {
+          IDBObjectStore.prototype.put = put;
+          window.failedCloudWrite = true;
+          throw new DOMException("Simulated full storage", "QuotaExceededError");
+        }
+        return put.apply(this, args);
+      };
+    });
+    await click(load);
+    assert.ok(await page.evaluate(() => window.failedCloudWrite));
+    assert.deepEqual(await snapshot(), before);
+    await page.reload();
+    await page.waitForFunction(() => auditStorageReady);
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await copies(), history);
+    assert.ok(await page.evaluate(id => inventoryStorage.readRecoveryCopy(activeCloudPresetKey, id), history.at(-1).id));
+
+    await expand("auditDocumentDetails");
+    await click(load);
+    assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), ["D88888"]);
+    assert.deepEqual(await codes(), listOnly ? ["D88889"] : ["D88888"]);
+    const updated = await copies();
+    assert.equal(updated[0].recoveryReason, listOnly ? "BEFORE CLOUD INVENTORY LIST LOAD" : "BEFORE CLOUD AUDIT LOAD");
+    assert.deepEqual(updated.slice(1), history.slice(0, 4));
+  });
+}
+
 test("Get Scans from Phone refuses to replace saved records with a legacy list-only cloud copy", async t => {
   const { page, id, add, click, cloud, codes } = await setup(t);
   await id("occupiedFileInput").setInputFiles({
@@ -2324,7 +2576,7 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
   assert.ok(await phone.id("listUpdate").isHidden());
 });
 
-test("older cloud lists with three size headings can be reviewed, loaded and replaced without touching scans", {
+test("older cloud lists with three unassigned placeholders can be reviewed, loaded and replaced without touching scans", {
   skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
 }, async t => {
   const db = require("./mock-cloud.cjs").mockCloud("0000");
@@ -2344,7 +2596,7 @@ test("older cloud lists with three size headings can be reviewed, loaded and rep
   assert.equal(scans.payload.entries[0].code, "D10002");
   phone.cloud.cancel = true;
   await phone.click("loadListBtn");
-  assert.match(phone.cloud.lastConfirmation, /0 → 275.*excludes size rows 000008, 000012 and 000016/s);
+  assert.match(phone.cloud.lastConfirmation, /0 → 275.*excludes placeholders 000008, 000012 and 000016/s);
   assert.equal(await phone.id("listTotalMetric").textContent(), "—");
   phone.cloud.cancel = false;
   await phone.click("loadListBtn");
@@ -2358,7 +2610,7 @@ test("older cloud lists with three size headings can be reviewed, loaded and rep
   await pc.page.waitForFunction(() => occupiedMaster.codes.length === 2 && !auditWritePending);
   pc.cloud.cancel = true;
   await pc.click("sendListBtn");
-  assert.match(pc.cloud.lastConfirmation, /275 containers.*excludes size rows.*2 containers/s);
+  assert.match(pc.cloud.lastConfirmation, /275 containers.*excludes placeholders.*2 containers/s);
   assert.deepEqual(db.secure.get(key), old);
   pc.cloud.cancel = false;
   await pc.click("sendListBtn");
@@ -2367,7 +2619,7 @@ test("older cloud lists with three size headings can be reviewed, loaded and rep
   assert.deepEqual(await phone.codes(), ["D10002"]);
   assert.deepEqual(db.secure.get(key + "_FULL_AUDIT"), scans);
 
-  // The exception is limited to the unversioned list with all three headings in both arrays.
+  // The exception is limited to the unversioned list with all three placeholders in both arrays.
   for (const kind of ["partial", "mismatch", "duplicate", "modern", "no containers"]) {
     const bad = structuredClone(old);
     const list = bad.payload.occupiedMaster;
@@ -2562,6 +2814,49 @@ test("legacy file and cloud restores require real inspections and preserve legit
   });
   assert.deepEqual(result, [true, true, true, 1, "file cloud file cloud file cloud file cloud file cloud", false]);
   assert.deepEqual(await codes(), ["D55001"]);
+});
+
+test("duplicate warnings, review and Excel use the latest deletion even for unsorted legacy history", async t => {
+  const { page, id, click, expand, add, codes } = await setup(t);
+  await id("occupiedFileInput").setInputFiles({
+    name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await add("D12346");
+  const data = await page.evaluate(() => buildFullAuditBackup());
+  data.deletedEntries = ["2025-02-02", Date.parse("2025-03-03T10:00:00Z"), "2025-01-01"].map((deletedAt, i) => ({
+    ...data.entries[0], code: "D12345", sequence: i + 2, notes: "NOTE " + (i + 2), timestamp: "2024-12-12", deletedAt
+  }));
+  data.nextSequence = 5;
+  await expand("auditBackupDetails");
+  await click("toggleImportPanelBtn");
+  await id("backupFileInput").setInputFiles({
+    name: "legacy.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data))
+  });
+  await page.waitForFunction(() => pendingImport?.canApply);
+  await click("applyImportBtn");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  await expand("containerEntryDetails");
+  await id("containerInput").fill("D12345");
+  await click("addBtn");
+  assert.match(await id("status").textContent(), /deleted as entry #3/i);
+  await id("containerInput").fill("");
+  await expand("activeEntriesDetails");
+  await page.getByRole("button", { name: "Edit D12346", exact: true }).click();
+  await id("editCode").fill("D12345");
+  await click("saveEditBtn");
+  assert.match(await id("editFeedback").textContent(), /deleted entries as entry #3/i);
+  await click("cancelEditBtn");
+  await page.getByRole("button", { name: "View Deleted Entry for D12345" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.closest(".row").dataset.auditEntrySequence), "3");
+  assert.deepEqual(await page.evaluate(() => {
+    const sheets = buildAuditWorkbook().Sheets;
+    const row = sheets["Audit Comparison"];
+    return [row.Q2.v, row.U2.v, deletedEntries.map(entry => entry.sequence),
+      ["A2", "A3", "A4"].map(cell => sheets["Deleted Entry"][cell].v)];
+  }), [3, "NOTE 3", [2, 3, 4], [2, 3, 4]]);
+  assert.deepEqual(await codes(), ["D12346"]);
 });
 
 test("incomplete saved inspections are read-only and stay in the original data alongside readable entries", async t => {
@@ -3171,6 +3466,7 @@ test("reports identify the audit and session, and old and new deletion columns r
   await page.waitForFunction(() => document.getElementById("finalReport").textContent.length > 0);
   assert.match(await id("finalReport").textContent(), /Tampa Vacant Unit Audit.*WEST LOT/is);
   await click("reportExportBtn");
+  await id("finalExportBtn").scrollIntoViewIfNeeded();
   const [file] = await Promise.all([page.waitForEvent("download"), click("finalExportBtn")]);
   assert.match(file.suggestedFilename(), /WEST_LOT_tampa_vacant_FINAL_.*\.xlsx/i);
   const exported = await page.evaluate(bytes => {
@@ -3191,6 +3487,63 @@ test("reports identify the audit and session, and old and new deletion columns r
   assert.equal(exported.deletedHeader, "Deletion Type");
   assert.equal(exported.comparisonHeader, "Deletion Type");
   for (const key of ["workbookType", "csvType", "legacyType"]) assert.equal(exported[key], "Deleted Individually");
+});
+
+test("legacy SiteLink placeholders migrate on the first successful device save", async t => {
+  const { page, add, codes } = await setup(t, {}, () => {
+    const numbers = ["000008", "000012", "000016", "D12345"];
+    localStorage.setItem("warehouse_inventory_monthly_occupied_v1_tampa", JSON.stringify({
+      fileName: "OLD.CSV", importedAt: "2026-07-01T14:00:00.000Z", codes: numbers,
+      items: numbers.map(code => ({ code, type: "12 FT", rawType: "12" })), rawRows: [["Unit"], ["000008"], ["D12345"]]
+    }));
+  });
+  const stored = () => page.evaluate(() => JSON.parse(inventoryStorage.getValue("tampa", occupiedMasterStorageKey("tampa"))));
+  assert.deepEqual((await stored()).codes, ["000008", "000012", "000016", "D12345"]);
+  assert.deepEqual(await page.evaluate(() => [auditNeedsRepair(), occupiedMaster.codes]), [false, ["D12345"]]);
+  await add("D12345");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D12345"]);
+  const list = await stored();
+  assert.deepEqual(list.codes, ["D12345"]);
+  assert.deepEqual(list.items.map(item => item.code), ["D12345"]);
+  assert.deepEqual(list.rawRows, [["Unit"], ["000008"], ["D12345"]]);
+});
+
+test("legacy SiteLink device migration keeps damaged records read-only", async t => {
+  const { page } = await setup(t, {}, () => {
+    for (const preset of ["tampa", "tampa_vacant"]) {
+      const numbers = ["000008", "000012", "000016", "D12345"];
+      if (preset === "tampa") numbers.push("d12345");
+      localStorage.setItem("warehouse_inventory_monthly_occupied_v1_" + preset, JSON.stringify({
+        codes: numbers, items: numbers.map(code => ({ code })), rawRows: preset === "tampa" ? [] : [[{ invalid: true }]]
+      }));
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => {
+    loadOccupiedMaster("tampa_vacant");
+    return ["tampa", "tampa_vacant"].map(key => [auditNeedsRepair(key),
+      JSON.parse(inventoryStorage.getValue(key, occupiedMasterStorageKey(key))).codes.length]);
+  }), [[true, 5], [true, 4]]);
+});
+
+test("legacy SiteLink transfer excludes only a complete matching set of placeholders", async t => {
+  const { page } = await setup(t);
+  const result = await page.evaluate(() => {
+    const trio = ["000008", "000012", "000016"];
+    const numbers = [...trio, "D12345"];
+    const transfer = (codes, items = codes) => {
+      const source = { codes, items: items.map(code => ({ code })), rawRows: [["000012"], ["D12345"]] };
+      try {
+        const list = dataFromJsonBackup({ transferType: "monthlyOccupiedSetup", occupiedMaster: source }).occupiedMaster;
+        return [list.codes, list.rawRows, source.codes, source.items.map(item => item.code)];
+      } catch { return null; }
+    };
+    return [transfer(numbers), transfer(trio), transfer(numbers.slice(1)), transfer(numbers, trio),
+      transfer([...numbers, "000008"]), transfer([...numbers, "d12345"]), transfer(numbers, [...trio, "D54321"])];
+  });
+  const original = ["000008", "000012", "000016", "D12345"];
+  assert.deepEqual(result, [[["D12345"], [["000012"], ["D12345"]], original, original], null, null, null, null, null, null]);
 });
 
 test("legacy list transfers reject wrong audits and inconsistent numbers while keeping the local session", async t => {
@@ -3304,23 +3657,26 @@ test("date-only CSV scans keep their calendar day in Eastern time in reports and
     name: "dates.csv", mimeType: "text/csv",
     buffer: Buffer.from([
       "Container Number,Container Size,Container Condition,Container Status,Date/Time Entered",
-      "D12345,16 ft,Good,Built,2026-01-01",
-      "D12346,12 ft,Bad,Flat,2026-08-23"
+      "D12346,12 ft,Bad,Flat,2026-08-23",
+      "D12345,16 ft,Good,Built,2026-01-01"
     ].join("\n"))
   });
   await page.waitForFunction(() => pendingImport?.canApply);
   await click("applyImportBtn");
   const result = await page.evaluate(() => {
-    const sheet = buildAuditWorkbook().Sheets["Scanned Units"];
+    const workbook = buildAuditWorkbook();
+    const sheet = workbook.Sheets["Scanned Units"];
     const instant = "2026-01-01T00:00:00.000Z";
     return {
+      excelReport: XLSX.utils.sheet_to_json(workbook.Sheets["Final Report"], { header: 1 }).map(row => row[0]).join("\n"),
       report: buildReportText(), short: entries.map(entry => formatShortTime(entry.timestamp)),
       csv: activeCsvRows().slice(1).map(row => row[9]), excel: [sheet.K2.v, sheet.K3.v],
       instant: formatLocalTime(instant), local: new Date(2025, 11, 31, 19).toLocaleString()
     };
   });
-  const dates = ["2026-01-01", "2026-08-23"];
+  const dates = ["2026-08-23", "2026-01-01"];
   assert.match(result.report, /First Entry: 2026-01-01\nLast Entry: 2026-08-23\n/);
+  assert.match(result.excelReport, /First Entry: 2026-01-01\nLast Entry: 2026-08-23\n/);
   assert.deepEqual(result.short, dates);
   assert.deepEqual(result.csv, dates);
   assert.deepEqual(result.excel, dates);
@@ -3625,12 +3981,21 @@ for (const kind of ["full restore", "entries spreadsheet", "legacy list"]) {
         assert.ok(await id(key).isDisabled(), key);
       }
     };
-    await pauseWrite("appendRecoveryCopy");
+    const copies = () => page.evaluate(() => inventoryStorage.getRecoveryCopies(activeCloudPresetKey));
+    await page.evaluate(async () => {
+      for (let i = 0; i < 5; i++) {
+        if (!await saveRecoverySnapshot("PRIOR " + i)) throw new Error("Could not seed recovery history");
+      }
+    });
+    const prior = await copies();
+    assert.equal(prior.length, 5);
+    await pauseWrite("writeAudit");
     await id("applyImportBtn").click();
     await busy();
     await page.evaluate(() => window.releaseImportWrite(true));
     await idle();
     assert.deepEqual(await codes(), ["D10210", "D10211"]);
+    assert.deepEqual(await copies(), prior);
     assert.ok(await id("applyImportBtn").isEnabled());
     assert.ok(await id("cancelImportBtn").isEnabled());
     await pauseWrite("writeAudit");
@@ -3638,6 +4003,10 @@ for (const kind of ["full restore", "entries spreadsheet", "legacy list"]) {
     await busy();
     await page.evaluate(() => window.releaseImportWrite(false));
     await idle();
+    const after = await copies();
+    assert.deepEqual(after.slice(1), prior.slice(0, 4));
+    const kept = await page.evaluate(id => inventoryStorage.readRecoveryCopy(activeCloudPresetKey, id), after[0].id);
+    assert.deepEqual(kept.entries.map(row => row.code), ["D10210", "D10211"]);
     assert.ok(await id("importPreviewPanel").isHidden());
     assert.ok(await id("toggleImportPanelBtn").isEnabled());
     assert.ok(await id("downloadFullAuditBackupBtn").isEnabled());
@@ -3737,6 +4106,9 @@ test("phone photo buttons target the last and edited entries and canceling delet
   assert.equal(await page.evaluate(() => Boolean(entries[0].photoDataUrl)), false);
   await expand("activeEntriesDetails");
   await page.getByRole("button", { name: "Edit D88001", exact: true }).click();
+  // On a small phone the editor focuses the code field above the photo action.
+  // Scroll down to the actual button before attempting a single tap.
+  await id("editPhotoBtn").scrollIntoViewIfNeeded();
   await supplyCameraPhoto(device, "editPhotoBtn", "unitPhotoInput");
   await page.waitForFunction(() => !attachingPhoto && entries[0].photoDataUrl);
   await click("cancelEditBtn");

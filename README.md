@@ -18,10 +18,16 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 1. **On the computer**, choose the branch and audit type at the top, then enter your initials. In **Start Here**, check that **Computer view** is selected. Open **Audit Setup** and click **Choose SiteLink File**. Select the Excel or CSV file and check the count. Click **Send List to Phone** and wait for confirmation.
 2. **On the phone or tablet**, choose the same branch and audit type, enter your initials and check **Phone view** in **Start Here**. Tap **Get List from Computer**, verify the file and count, then tap **Start Scanning**.
-3. **Save each container** with **Confirm & Save** for a photo scan or **Save Entry** for a typed number. When you pause or finish, tap **Save Scans to Cloud**. Wait for **Cloud save complete** and check the count. Unfinished entries and scan drafts stay on this device.
+3. **Save each container** on your device. For a photo scan, compare all six characters with the label, correct any mistakes, then tap **Confirm & Save**. For a typed number, tap **Save Entry**. When you have internet access and are ready to send your scans, tap **Save Scans to Cloud**. Wait for **Cloud save complete** and check the count. Unfinished entries and scan drafts stay on this device.
 4. **Back on the computer**, click **Get Scans from Phone**. Check the date, list name and counts before confirming. This replaces the audit on this computer, including its list, scans, notes, photos and editing lock. Click **Review Scans**, then **View Final Report**. Check the report, choose **Continue to Export & Lock**, then select **Final Export + Lock** to download the Excel file and lock the audit.
 
 For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
+
+Check the new count each time you upload. The company uses `000008`, `000012` and `000016` when no truck container number is assigned. The app skips every occurrence of these placeholders in the unit column and counts each actual container once. It matches numbers such as `D12345*` to `D12345`. The **Full Uploaded Document** sheet keeps the original rows and markings. If the report name says Vacant Units while the selected audit is Occupied, or vice versa, check the audit type before confirming.
+
+Use a fresh SiteLink file for each audit. If you intentionally reuse a previous final Excel report, **Choose SiteLink File** reads only its **Full Uploaded Document** sheet. Check the date and count before confirming. The previous scans, photos and deletions stay out of the new list. If the report has no saved list, choose the original SiteLink file.
+
+For manual entry and edits, use the actual number on the container. The app blocks the three unassigned placeholders as new container numbers and keeps your draft available for correction.
 
 The browser remembers your view. You can switch in **Start Here** or **Audit Setup** without changing your audit. After sending the list, leave the computer open or return later. **I’m Back from Scanning** takes you to **Get Scans from Phone**. Wait for the phone to confirm the cloud save before loading.
 
@@ -39,7 +45,7 @@ If the import preview reports duplicate column names, check the spreadsheet and 
 
 Older full backups can contain a deleted entry and a later scan of the same container. The app keeps both when they have different entry numbers. A file missing an inspection or its time cannot be restored safely. Keep the original and choose another copy. When restoring from Cloud Save History, check the incoming counts. Some older versions contain only a SiteLink list.
 
-Check the date and count before accepting a cloud list. Some older lists included the three size headings `000008`, `000012` and `000016` in the count. The confirmation identifies those rows and shows the usable count. If the count or date looks wrong, cancel and send a fresh SiteLink file from the computer. Loading a list keeps your saved scans.
+Check the date and count before accepting a cloud list. Some older lists included unassigned placeholders in the count. The confirmation identifies those rows and shows the usable count. If the count or date looks wrong, cancel and send a fresh SiteLink file from the computer. Loading a list keeps your saved scans.
 
 A dimension such as “8 ft × 16 ft” is ambiguous. The app uses a separate length column when available and otherwise marks the size as unchecked. CSV dates without times keep their calendar day.
 
@@ -77,6 +83,8 @@ The app adjusts the size of each new unit photo to the remaining upload space. I
 ## Automatic recovery copies
 
 Every 25 new scans or typed entries saved on this device, the app saves a local recovery copy, even offline. Under **Backups & Recovery → Recovery Copies on This Device**, you can choose from the two most recent automatic copies and up to five manual or safety copies for the selected audit. Each confirmed entry still saves locally right away. No automatic copies go to the cloud.
+
+When you load a cloud audit or list, import a file, or restore a backup, the app saves a copy of the previous audit as part of the same operation. If the device cannot finish saving, your previous audit and recovery copies stay in place.
 
 If there isn’t room for the extra copy, the app retries the entry alone. Check the device save message and download a full JSON backup. Local recovery copies share the browser’s storage and can be lost if you clear its data or lose the phone.
 

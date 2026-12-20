@@ -64,6 +64,21 @@ test("PIN-authenticated loads and saves can issue watches revealing only PR list
   assert.deepEqual(await db.send(status(listWatch)), { list: null });
 });
 
+test("cloud list notices exclude unassigned SiteLink placeholders without rewriting stored rows", async () => {
+  const db = mockCloud();
+  const { listWatch } = await db.send({ ...load(), wantListWatch: true });
+  for (const key of [occupied, vacant]) {
+    const codes = ["000008", "D12345", "000012", "000016", "001234"];
+    const list = { codes, items: codes.map(code => ({ code })) };
+    const old = { sync_key: key, updated_at: "2026-06-01T00:00:00Z", payload: { occupiedMaster: list } };
+    db.secure.set(key, structuredClone(old));
+    assert.equal((await db.send(status(listWatch, key))).list.count, 2);
+    assert.deepEqual(db.secure.get(key), old);
+    db.secure.get(key).payload.occupiedMaster.codes = ["000008", "000012", "000016"];
+    assert.deepEqual(await db.send(status(listWatch, key)), { list: null });
+  }
+});
+
 test("metadata watches expire, follow PIN rotation and never authorize data access or change PIN attempts", async () => {
   const db = mockCloud();
   const { listWatch } = await db.send({ ...load(), wantListWatch: true });
