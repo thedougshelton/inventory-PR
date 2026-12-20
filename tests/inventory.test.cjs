@@ -612,7 +612,7 @@ test("camera confirmation preserves inventory warnings, manual drafts and focus 
   await id("containerSize").selectOption("12 ft");
   await id("containerInput").fill("D11111");
   await page.context().setOffline(true);
-  for (const [code, reason] of [["D12345", /expected 16 ft.*12 ft/i], ["D12346", /not on inventory/i]]) {
+  for (const [code, reason] of [["D12345", /expected 16 ft.*12 ft/i], ["D12346", /Found — Not on List/i]]) {
     await reviewCameraCode(device, code, async () => {
       const hint = id("ocrReviewHint");
       assert.equal(await hint.evaluate(node => node.classList.contains("warning")), code === "D12346");
@@ -811,12 +811,15 @@ test("review shows only listed scans as progress, flags mismatches and returns t
   await add("D21451");
   await add("D21453");
   assert.deepEqual(await progress(), [1, 2, "1 of 2"]);
-  assert.match(await id("occupiedStatus").textContent(), /1 still to scan.*1 off the list/);
+  assert.match(await id("occupiedStatus").textContent(), /1 still to scan.*1 Found — Not on List/);
+  assert.equal(await id("occupiedExtraCount").textContent(), "1");
+  assert.equal(await id("comparisonMetrics").getByText("Found — Not on List", { exact: true }).count(), 1);
+  assert.equal(await id("recentEntriesList").locator(".inventory-no-match-tag").textContent(), "Found — Not on List");
   assert.equal(await id("count").textContent(), "2");
   assert.equal(await id("listTotalMetric").textContent(), "2");
   await add("D21452");
   assert.deepEqual(await progress(), [2, 2, "2 of 2"]);
-  assert.match(await id("occupiedStatus").textContent(), /1 off the list.*1 size mismatch/);
+  assert.match(await id("occupiedStatus").textContent(), /1 Found — Not on List.*1 size mismatch/);
   assert.ok(await id("occupiedStatus").evaluate(el => el.classList.contains("warning")));
   assert.ok(await id("reviewPhoneBtn").isHidden());
   await click("reviewReportBtn");
@@ -908,6 +911,9 @@ test("review filters and actions open the correct container and protect unfinish
   assert.equal(await id("editCode").inputValue(), "D12001");
   await click("cancelEditBtn");
   await filter("extra", ["D12005"]);
+  assert.equal(await id("auditDiscrepancyFilter").evaluate(select => select.selectedOptions[0].text), "Found — Not on List");
+  assert.equal(await id("auditDiscrepancyReview").locator(".wrapped-choice span").innerText(), "Found — Not on List");
+  assert.match(await id("occupiedComparisonList").textContent(), /Found — Not on List · Recorded/);
   await action("Edit Entry for D12005");
   assert.equal(await id("editCode").inputValue(), "D12005");
   await click("cancelEditBtn");

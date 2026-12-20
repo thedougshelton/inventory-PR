@@ -35,7 +35,11 @@ The browser remembers your view. You can switch in **Start Here** or **Audit Set
 
 ## Checking progress
 
-**Containers on List** counts unique containers in the SiteLink file. **Active Entries** counts all saved, undeleted entries, including any extra containers. **Review Scans** opens **Inventory Review**, where the progress bar counts only listed containers you have scanned. Review missing containers, extra scans and size mismatches before exporting. A full progress bar can still have size mismatches or extra scans. Sizes the app cannot compare are marked as unchecked. If SiteLink has conflicting size columns, choose the correct one in the preview. Re-upload the original file if an older saved source sheet has already lost leading zeros.
+**Containers on List** counts unique containers in the SiteLink file. **Active Entries** counts all saved, undeleted entries. **Review Scans** opens **Inventory Review**, where the progress bar counts only listed containers you have scanned.
+
+**Found — Not on List** shows containers you recorded that are absent from the uploaded SiteLink list. These entries stay in your audit and appear on the **Scanned But Not On Inventory** worksheet in Excel. Check them even when the progress bar is full. **Still to Scan** counts listed containers you haven't recorded yet.
+
+Review size mismatches before exporting. Sizes the app cannot compare are marked as unchecked. If SiteLink has conflicting size columns, choose the correct one in the preview. Re-upload the original file if an older saved source sheet has already lost leading zeros.
 
 Under **Inventory Review**, expand **Summary Totals**, **Active Entries** or **Deleted Entries**. Search by container number or browse 50 entries per page. Your workbook and backups still include all entries. On either device, expand **Final Inventory Report** below **Deleted Entries** in **Inventory Review** to check the results. Finish in **Export & Lock** on the computer.
 

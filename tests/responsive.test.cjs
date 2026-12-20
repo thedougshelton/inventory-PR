@@ -158,6 +158,7 @@ async function exercise(t, device, extraWidths = []) {
   await page.tap("#addBtn");
   await page.waitForFunction(() => entries.length === 1 && !auditWritePending);
   await openAll();
+  await page.selectOption("#auditDiscrepancyFilter", "extra");
   await page.getByRole("button", { name: "Edit D12345", exact: true }).tap();
   await page.selectOption("#cloudPreset", "tampa");
   assert.equal(await page.inputValue("#cloudPreset"), "tampa_vacant", "do not switch audits during an edit");

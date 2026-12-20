@@ -1717,6 +1717,7 @@
 
     .audit-metrics { margin-top: 12px; }
     .audit-metrics[hidden] { display: none; }
+    .audit-metrics .preview-metric { display: grid; grid-template-rows: 1fr auto; }
     #occupiedStatus { text-transform: none; }
     #listProgress:not([hidden]) {
       display: block;
@@ -2267,7 +2268,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v121</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v122</span>
       </div>
     </header>
 
@@ -2732,7 +2733,7 @@
         <div class="preview-metric"><div class="label">Containers on List</div><strong id="occupiedExpectedCount">0</strong></div>
         <div class="preview-metric"><div class="label">Scanned on List</div><strong id="occupiedFoundCount">0</strong></div>
         <div class="preview-metric"><div class="label">Still to Scan</div><strong id="occupiedMissingCount">0</strong></div>
-        <div class="preview-metric"><div class="label">Extra Scans</div><strong id="occupiedExtraCount">0</strong></div>
+        <div class="preview-metric"><div class="label">Found — Not on List</div><strong id="occupiedExtraCount">0</strong></div>
       </div>
           <div class="review-next" id="reviewNext" hidden>
             <p class="guide-copy" id="reviewHelp"></p>
@@ -2754,7 +2755,7 @@
                 <select id="auditDiscrepancyFilter">
                   <option value="all">All discrepancies</option>
                   <option value="missing">Missing containers</option>
-                  <option value="extra">Extra scans</option>
+                  <option value="extra">Found — Not on List</option>
                   <option value="size">Size mismatches</option>
                   <option value="unchecked">Sizes not checked</option>
                 </select>
@@ -3139,6 +3140,7 @@
     const listProgress = document.getElementById("listProgress");
     const occupiedMissingCount = document.getElementById("occupiedMissingCount");
     const occupiedExtraCount = document.getElementById("occupiedExtraCount");
+    const FOUND_NOT_ON_LIST = "Found — Not on List";
     const inventoryAuditDetails = document.getElementById("inventoryAuditDetails");
     const auditDiscrepancyReview = document.getElementById("auditDiscrepancyReview");
     const auditDiscrepancySearch = document.getElementById("auditDiscrepancySearch");
@@ -5786,7 +5788,7 @@
       if (sizeMismatch) {
         setStatus("Saved #" + sequence + " " + code + " on this device, but size is incorrect. Expected " + expectedSize + " from uploaded document, entered " + size + ".", "warning");
       } else if (hasUploadedInventory && !hasInventoryMatch) {
-        setStatus("Saved #" + sequence + " " + code + " on this device - Scanned But Not On Inventory. This container was not found on the uploaded inventory list.", "warning");
+        setStatus("Saved #" + sequence + " " + code + " on this device · " + FOUND_NOT_ON_LIST + ".", "warning");
       } else {
         setStatus("Saved #" + sequence + " " + code + " on this device - " + size + ", " + condition + ", " + containerStatus +
           (draftUpdated ? ". Ready for next container." : "."), "success");
@@ -6404,12 +6406,12 @@
 
     function inventoryMatchTagText(code) {
       if (!occupiedMaster.codes.length) return "";
-      return isMonthlyPhysicalMatch(code) ? "Matched Unit on List" : "Scanned But Not On Inventory";
+      return isMonthlyPhysicalMatch(code) ? "Matched Unit on List" : FOUND_NOT_ON_LIST;
     }
 
     function inventoryMatchTagClass(value) {
       if (value === "Matched Unit on List") return " monthly-match-tag";
-      if (value === "Scanned But Not On Inventory") return " inventory-no-match-tag";
+      if (value === FOUND_NOT_ON_LIST) return " inventory-no-match-tag";
       return "";
     }
 
@@ -8396,6 +8398,7 @@
       setStatus("Ready for container entry.", "info");
       auditDiscrepancySearch.value = "";
       auditDiscrepancyFilter.value = "all";
+      showSelectedLabel(auditDiscrepancyFilter);
       auditDiscrepancyPage = 0;
       setDiscrepancyActionStatus();
       resetOcrCrop();
@@ -9326,7 +9329,7 @@
 
       const differences = [];
       if (comparison.missingExpected.length) differences.push(comparison.missingExpected.length + " still to scan");
-      if (comparison.extraFound.length) differences.push(comparison.extraFound.length + " off the list");
+      if (comparison.extraFound.length) differences.push(comparison.extraFound.length + " " + FOUND_NOT_ON_LIST);
       const mismatches = comparison.sizeMismatches.length;
       if (mismatches) differences.push(mismatches + (mismatches === 1 ? " size mismatch" : " size mismatches"));
       const unchecked = comparison.uncheckedSizes.length;
@@ -9356,7 +9359,7 @@
         }),
         ...comparison.extraFound.map(code => {
           const entry = activeByCode.get(code);
-          return { code, kind: "extra", detail: "Extra scan · Recorded " + entry.size, sequence: entry.sequence };
+          return { code, kind: "extra", detail: FOUND_NOT_ON_LIST + " · Recorded " + entry.size, sequence: entry.sequence };
         }),
         ...comparison.sizeMismatches.map(({ code, sequence, expectedSize, enteredSize }) => ({
           code,
@@ -10529,7 +10532,7 @@
       } else if (stage === "review") {
         step = 4;
         title = "Review your scans";
-        message = "Check for missing containers, extra scans and size differences before you export.";
+        message = "Review missing containers, “" + FOUND_NOT_ON_LIST + "” entries and size differences before exporting.";
         action = "Review Scans";
         destination = "inventoryAuditDetails";
       } else if (stage === "scan") {
@@ -10811,7 +10814,7 @@
 
     // Apply or reject the audit switch before displaying the resulting selection.
     cloudPresetSelect.addEventListener("change", switchCloudPreset);
-    for (const select of [cloudPresetSelect, localRecoverySelect, cloudHistorySelect,
+    for (const select of [cloudPresetSelect, localRecoverySelect, cloudHistorySelect, auditDiscrepancyFilter,
       document.getElementById("inventoryNumberColumn"), document.getElementById("inventorySizeColumn")]) {
       const wrapper = document.createElement("div");
       wrapper.className = "wrapped-choice";
@@ -11283,7 +11286,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v121 · " + label;
+      offlineBadge.textContent = "v122 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
