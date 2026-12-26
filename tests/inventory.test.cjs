@@ -2336,6 +2336,71 @@ test("a new audit after a phone reset uses today's date and carries the computer
   assert.deepEqual(await phone.codes(), ["D12345"]);
 });
 
+test("a lost cloud reply after a committed write leaves the list and scans unconfirmed without resending", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const device = await setup(t, { viewport: { width: 1200, height: 850 } });
+  const { cloud, page, click, id, add, codes } = device;
+  let saved = 0;
+  cloud.handler = async request => {
+    const write = request.method === "POST" && (await request.clone().json()).action === "save";
+    const result = await db.handle(request);
+    if (!write || !result.ok) return result;
+    saved++;
+    return new Response("Lost reply", { status: 504, headers: result.headers });
+  };
+  await id("occupiedFileInput").setInputFiles({
+    name: "Occupied.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\nD12345,12\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await click("sendListBtn");
+  assert.match(await id("listTransferStatus").textContent(), /could not be confirmed.*may already be in the cloud/i);
+  assert.equal(saved, 1);
+  assert.deepEqual(db.secure.get("TAMPA_MONTHLY_AUDIT").payload.occupiedMaster.codes, ["D12345"]);
+  await add("D12345");
+  await click("entryModeBtn");
+  await click("saveCloudEntryModeBtn");
+  assert.match(await id("entryModeCloudStatus").textContent(), /could not be confirmed.*may already be in the cloud/i);
+  assert.equal(saved, 2);
+  assert.equal(db.secure.get("TAMPA_MONTHLY_AUDIT_FULL_AUDIT").payload.entries[0].code, "D12345");
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await codes(), ["D12345"]);
+  assert.equal(await page.evaluate(() => hasUnsavedCloudChanges()), true);
+});
+
+test("an uncertain save remains pending while definite rejections keep their error and a verified save succeeds", async t => {
+  const { page, id, click, add, codes, cloud } = await setup(t, { ...require("playwright").devices["iPhone 15"] });
+  await add("D12346");
+  await page.evaluate(() => {
+    window.attempts = 0;
+    window.realFetch = window.fetch;
+    window.fetch = async () => {
+      window.attempts++;
+      if (window.scenario === "offline") throw new TypeError("Disconnected");
+      if (window.scenario === "timeout") throw new DOMException("Timeout", "AbortError");
+      if (window.scenario === "truncated") return new Response("{");
+      return new Response(JSON.stringify({ error: "PIN rejected" }), { status: window.scenario });
+    };
+  });
+  const status = id("cloudSyncStatus");
+  let writes = 0;
+  for (const result of ["offline", "timeout", "truncated", 408, 502, 503, 401]) {
+    await page.evaluate(value => { window.scenario = value; }, result);
+    await click("saveCloudBtn");
+    assert.equal(await page.evaluate(() => window.attempts), ++writes);
+    assert.match(await status.textContent(), result === 401 ? /PIN rejected/i : /could not be confirmed.*may already be in the cloud/i);
+    assert.equal(await page.evaluate(() => hasUnsavedCloudChanges()), true);
+    assert.deepEqual(await codes(), ["D12346"]);
+  }
+  await page.evaluate(() => { window.fetch = window.realFetch; });
+  await click("saveCloudBtn");
+  assert.match(await status.textContent(), /cloud save complete/i);
+  assert.equal(await page.evaluate(() => hasUnsavedCloudChanges()), false);
+  assert.deepEqual(cloud.calls, ["save"]);
+});
+
 test("a newer phone save from an older list warns before replacing a same-name, same-count list", {
   skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
 }, async t => {

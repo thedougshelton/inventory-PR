@@ -16,7 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
-  <script src="./inventory-storage.js?v=128"></script>
+  <script src="./inventory-storage.js?v=129"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -2285,7 +2285,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v128</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v129</span>
       </div>
     </header>
 
@@ -9117,7 +9117,7 @@
         });
         const saved = result.row;
         if (!isCloudRevisionTime(saved?.updated_at) || (saved.sync_key && saved.sync_key !== settings.syncName)) {
-          throw new Error("Could not confirm the list save. Check the cloud list before trying again.");
+          return showListStatus("List transfer could not be confirmed. The list may already be in the cloud. Check the cloud list before sending again.", "warning");
         }
         if (master !== occupiedMaster) {
           return showListStatus("The earlier list was sent. Your local list has since changed.", "warning");
@@ -9180,8 +9180,12 @@
             },
             body: JSON.stringify({ ...body, pin, ...(wantListWatch ? { wantListWatch: true } : {}) })
           });
+          if (action === "save" && (response.status === 408 || response.status >= 500)) return { row: null };
           responseText = await response.text();
         } catch (error) {
+          // A write can commit before its reply is lost. Both save callers
+          // require a valid receipt before marking anything as transferred.
+          if (action === "save" && (!response || response.ok)) return { row: null };
           if (attempt < maximumAttempts) {
             await waitForCloudRetry(attempt * 750);
             continue;
@@ -9217,6 +9221,7 @@
 
         const arrayField = action === "load" ? "rows" : action === "history" ? "revisions" : "";
         if (!data || typeof data !== "object" || Array.isArray(data) || (arrayField && !Array.isArray(data[arrayField]))) {
+          if (action === "save") return { row: null };
           throw new Error("The cloud returned an invalid response. Try again before replacing this audit");
         }
         if (wantListWatch && validListWatch(data.listWatch)) storeListPreference(LIST_WATCH_KEY, data.listWatch);
@@ -9367,7 +9372,7 @@
         }
         const row = result?.row;
         if (!isCloudRevisionTime(row?.updated_at) || (row.sync_key && row.sync_key !== record.sync_key)) {
-          setCloudStatus("Cloud save could not be confirmed. Keep a full backup and check cloud history before trying again.", "warning");
+          setCloudStatus("Cloud save could not be confirmed. Your scans may already be in the cloud. Keep this device copy, download a backup and check the cloud copy before overwriting or clearing.", "warning");
           return;
         }
         if (!markCloudSaved(settings.key, row.updated_at, signature, submittedScans)) {
@@ -11728,7 +11733,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v128 · " + label;
+      offlineBadge.textContent = "v129 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
