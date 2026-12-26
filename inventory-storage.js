@@ -200,7 +200,7 @@ const inventoryStorage = (() => {
           return;
         }
         const previous = current || { presetKey, revision: 0, values: {}, recoveries: [] };
-        const record = update({ ...previous, revision: previous.revision + 1 }, transaction);
+        const record = update({ ...previous, revision: previous.revision + 1 }, transaction, read);
         store.put(record);
         done(record);
       });
@@ -210,14 +210,25 @@ const inventoryStorage = (() => {
     return true;
   }
 
-  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint, beforeRestore } = {}) {
+  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint, beforeRestore, verifyRecovery } = {}) {
     // The counter shares the audit's revision, so a rejected or stale entry cannot advance it.
     const count = (cachedAudits.get(presetKey)?.checkpointCount || 0) + 1;
     const due = Boolean(newEntry) && count >= checkpointInterval;
     const stores = due || beforeRestore ? [recoveryStoreName] : [];
-    const commit = backup => updateAudit(presetKey, expectedRevision, stores, (record, transaction) => {
+    const commit = backup => updateAudit(presetKey, expectedRevision, stores, (record, transaction, read) => {
       // A failed restore must also roll back any eviction from the five-copy history.
       if (beforeRestore) addRecovery(record, transaction, beforeRestore);
+      // Read back the exact new copy before allowing a device reset to commit.
+      // An error rolls back the working audit and any change to the copy history.
+      if (verifyRecovery) {
+        if (!beforeRestore) throw new Error("A device reset requires a recovery copy.");
+        const id = record.recoveries[0].id;
+        read(transaction.objectStore(recoveryStoreName).get([presetKey, id]), saved => {
+          if (saved?.presetKey !== presetKey || saved.id !== id || verifyRecovery(saved.backup) !== true) {
+            throw new Error("Could not verify the device recovery copy.");
+          }
+        });
+      }
       record.values = { ...record.values, ...Object.fromEntries(pairs) };
       if (resetCheckpoint || newEntry) record.checkpointCount = resetCheckpoint || due ? 0 : count;
       if (resetCheckpoint || due) record.checkpointSkipped = due && !backup;

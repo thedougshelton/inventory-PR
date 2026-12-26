@@ -1995,9 +1995,10 @@ test("choose an audit before entering initials and keep each audit's initials se
   assert.deepEqual(cloud.calls, []);
 });
 
-test("six audit sections keep the final report in Inventory Review and the two clear actions separate", async t => {
+test("six desktop sections keep the final report in Inventory Review and the two clear actions separate", async t => {
   const { page, id, click, expand, add, download } = await setup(t, { viewport: { width: 1024, height: 768 } });
-  const panels = page.locator("main > section.card:not(.setup-card) > details");
+  const panels = page.locator("main > section.card:not(.setup-card):not([hidden]) > details");
+  assert.ok(await id("deviceResetDetails").isHidden());
   assert.deepEqual(await panels.evaluateAll(nodes => nodes.map(node => node.id)), [
     "auditDocumentDetails", "containerEntryDetails", "inventoryAuditDetails",
     "completionPanel", "finishClearDetails", "clearDocumentDetails"
@@ -2033,7 +2034,9 @@ test("six audit sections keep the final report in Inventory Review and the two c
   await id("finalReport").filter({ hasText: "Active Entries: 1" }).waitFor();
   assert.ok(await reportHeader.evaluate(el => el === document.activeElement));
   await id("inventoryAuditDetails").locator(":scope > summary").click();
-  assert.ok(await id("finalReport").isHidden());
+  // WebKit retains the nested report's layout box inside the closed outer details.
+  assert.equal(await id("inventoryAuditDetails").evaluate(el => el.open), false);
+  assert.equal(await id("finalReport").evaluate(el => el.checkVisibility()), false);
   await add("D12346");
   await expand("inventoryAuditDetails");
   await id("finalReport").filter({ hasText: "Active Entries: 2" }).waitFor();
@@ -2246,6 +2249,43 @@ test("a locked final export invalidates the cloud badge and refuses an older cop
   await click("loadCloudCombinedBtn");
   assert.deepEqual(await codes(), ["D12345"]);
   assert.ok(await page.evaluate(() => editLocked && hasFreshFinalExport()));
+});
+
+test("resetting the phone after handoff leaves the computer, cloud list, scans and history intact", async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const pc = await setup(t, { viewport: { width: 1200, height: 850 } });
+  const phone = await setup(t, { ...require("playwright").devices["iPhone 15"] });
+  const requests = [];
+  pc.cloud.handler = phone.cloud.handler = req => {
+    requests.push(req.url);
+    return db.handle(req);
+  };
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "Occupied.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await pc.click("sendListBtn");
+  await phone.click("loadListBtn");
+  await phone.add("D12345");
+  await phone.click("saveCloudBtn");
+  await pc.click("loadCloudCombinedBtn");
+  assert.deepEqual(await pc.codes(), ["D12345"]);
+  const cloudCopy = structuredClone(db.secure);
+  assert.ok(cloudCopy.size >= 2);
+  const pcSnapshot = () => pc.page.evaluate(() => inventoryStorage.originalAudit(activeCloudPresetKey));
+  const saved = await pcSnapshot();
+  const count = requests.length;
+  await phone.expand("deviceResetDetails");
+  assert.ok(await phone.id("deviceResetWarning").isHidden());
+  await phone.id("deviceResetConfirm").fill("CLEAR");
+  await phone.click("deviceResetBtn");
+  assert.deepEqual(await phone.codes(), []);
+  assert.equal(await phone.id("listTotalMetric").textContent(), "—");
+  assert.equal(requests.length, count);
+  assert.deepEqual(db.secure, cloudCopy);
+  await pc.page.reload();
+  await pc.page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await pcSnapshot(), saved);
 });
 
 test("two browsers exchange scans, locked reports and prior versions through the local cloud handler", {
@@ -3504,15 +3544,17 @@ test("the phone clear shortcut needs only the Excel export, FINISHED and confirm
   assert.ok(await id("finishClearBtn").isDisabled());
   await id("finishConfirm").fill("FINISHED");
   await click("finishClearBtn");
+  await id("finishClearLocked").waitFor();
   assert.deepEqual(await codes(), []);
   assert.equal(downloads.length, 1);
   assert.match(downloads[0], /\.xlsx$/i);
   assert.match(cloud.lastConfirmation, /1 active/i);
-  // Firefox blocks even the test runner's intercepted page route while offline.
+  // Firefox and Windows WebKit block the test runner's intercepted route while offline.
   // Use that route for the fixture document only. Both clear and undo run offline.
-  if (engine === firefox) await page.context().setOffline(false);
+  const reconnectForFixture = engine === firefox || (engine === webkit && process.platform === "win32");
+  if (reconnectForFixture) await page.context().setOffline(false);
   await page.reload();
-  if (engine === firefox) await page.context().setOffline(true);
+  if (reconnectForFixture) await page.context().setOffline(true);
   await page.waitForFunction(() => auditStorageReady);
   assert.deepEqual(await codes(), []);
   await expand("auditDocumentDetails");

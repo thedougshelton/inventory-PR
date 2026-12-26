@@ -8,6 +8,10 @@ const path = require("node:path");
 const { chromium, firefox, webkit, devices } = require("playwright");
 const browser = process.env.INVENTORY_FIREFOX === "1" ? firefox :
   process.env.INVENTORY_WEBKIT === "1" ? webkit : chromium;
+// Firefox's offline switch blocks cached service-worker requests. On Windows
+// WebKit the same switch also blocks FileReader reading local, in-memory files.
+// In these engines stop the server, block external requests and set the indicator.
+const simulateIndicator = browser === firefox || (browser === webkit && process.platform === "win32");
 
 test(browser.name() + " offline entries and a photo survive three restarts including an interrupted save", async t => {
   const root = path.resolve(__dirname, "..");
@@ -39,7 +43,8 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
     context = await browser.launchPersistentContext(profile.path, {
       ...(browser === webkit ? devices["iPhone 15"] : {}),
       ...(browser === chromium ? { executablePath: process.env.INVENTORY_BROWSER || undefined } : {}),
-      ...(browser === firefox ? {} : { offline, isMobile: true }),
+      ...(browser === firefox ? {} : { isMobile: true }),
+      offline: offline && !simulateIndicator,
       hasTouch: true, deviceScaleFactor: 1, viewport: { width: 393, height: 852 }
     });
     await context.route(/^https?:\/\/(?!127\.0\.0\.1:)/, route => {
@@ -50,9 +55,7 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
     page.setDefaultTimeout(12000);
     page.on("pageerror", err => errors.push(err.message));
     page.on("dialog", dialog => { errors.push(dialog.message()); return dialog.dismiss(); });
-    // Firefox's Playwright offline switch blocks even cached service-worker requests.
-    // The server is stopped for every engine. Simulate just the connection indicator here.
-    if (offline && browser === firefox) {
+    if (offline && simulateIndicator) {
       await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { value: false }));
     }
     const response = await page.goto(url);
@@ -77,7 +80,7 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   await page.click("#entryModeBtn");
   assert.ok(await page.locator("#offlineBadge").isVisible());
   await new Promise(resolve => server.close(resolve));
-  if (browser === firefox) {
+  if (simulateIndicator) {
     await page.evaluate(() => {
       Object.defineProperty(navigator, "onLine", { value: false });
       window.dispatchEvent(new Event("offline"));

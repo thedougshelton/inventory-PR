@@ -102,7 +102,19 @@ When restoring a device copy, the app saves your previous audit and replaces the
 
 ## Finishing safely
 
-To clear a completed audit on an iPhone or iPad, exit **Big Entry Mode** and check the selected audit. Clearing affects only that device. Your computer, cloud audit and uploaded SiteLink list stay unchanged.
+### Start fresh on your phone without exporting
+
+1. Exit **Big Entry Mode**. In **Phone view**, check the branch and audit type. If you need the saved scans on your computer, use **Save Scans to Cloud** and wait for confirmation first.
+2. Open **Clear Audit on This Device** at the bottom. Check the audit name, counts and any warnings about unsaved work.
+3. Type **CLEAR**, tap **Clear Audit on This Device** and confirm the audit name. This works offline. No Excel export or lock is required.
+
+This removes the selected audit’s active and deleted entries, photos, notes, drafts and SiteLink list from this browser on this phone or tablet. Your other audit, computer and cloud copies stay unchanged. The reset saves and verifies a device recovery copy before committing. If verification fails, nothing is cleared.
+
+To undo it, open **Audit Setup → Backups & Recovery → Recovery Copies on This Device**, choose **Before Device Reset** for the same audit and restore it. The device keeps up to five manual or safety copies. Save a separate full backup for longer retention.
+
+### Clear entries after exporting and keep the SiteLink list
+
+Exit **Big Entry Mode** and check the selected audit. This option keeps your uploaded list.
 
 1. In **Phone view**, tap **Open Export & Lock in Computer View** under **Clear Completed Audit**. If you’re already in **Computer view**, open **Export & Lock**.
 2. Tap **Final Export + Lock** and check the Excel report. **Clear Completed Audit** opens automatically below it.
@@ -122,11 +134,11 @@ To scan more after locking, use **Unlock Editing** in **Export & Lock**. On a ph
 
 ## Automated checks
 
-With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs` from the project directory. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview. They exercise the Supabase function in this repository. Check the deployed function separately before relying on server-side safeguards.
+With Node.js 24+, Playwright and Chromium installed, run `node --test tests/inventory.test.cjs tests/list-cloud.test.cjs tests/device-reset.test.cjs` from the project directory. The tests use fresh browser contexts, sample records and an in-memory cloud service. They do not require a live PIN or a running preview. They exercise the Supabase function in this repository. Check the deployed function separately before relying on server-side safeguards.
 
 To repeat the app checks, run `node --test tests/inventory.test.cjs` with `INVENTORY_WEBKIT=1` for WebKit or `INVENTORY_FIREFOX=1` for Firefox. With both flags unset, set `INVENTORY_BROWSER` to the path of a local Chrome or Edge executable.
 
-On Node.js 24.4+, run `node --test tests/offline-reopen.test.cjs` with the same browser settings for the offline restart check. It uses a disposable profile, stops its local server and reopens the app three times. WebKit uses the iPhone 15 profile. For Firefox, the test simulates the offline indicator while the server is shut down because Playwright's network switch also blocks access to cached files.
+On Node.js 24.4+, run `node --test tests/offline-reopen.test.cjs` with the same browser settings for the offline restart check. It uses a disposable profile, stops its local server and reopens the app three times. WebKit uses the iPhone 15 profile. On Firefox and Windows WebKit the test simulates the offline indicator with the server shut down because Playwright's offline switch can block cached resources or local photo reads.
 
 Run `node --test tests/responsive.test.cjs` for Android phone, foldable and tablet profiles in Chromium. Set `INVENTORY_WEBKIT=1` and run it again for iPhone and iPad profiles in WebKit. The profile names were tested with Playwright 1.66.0. Both runs check portrait and landscape layouts, with extra cases for enlarged text, narrow screens and simulated display cutouts. They use synthetic records and browser emulation. Physical camera capture, system keyboards and manufacturer browsers still need real-device checks.
 

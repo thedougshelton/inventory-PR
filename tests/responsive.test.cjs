@@ -165,6 +165,12 @@ async function exercise(t, device, extraWidths = []) {
   await check("edit, list and report");
   await page.tap("#cancelEditBtn");
   await page.tap("#phoneViewBtn");
+  if (await page.locator("#deviceResetCard").isVisible()) {
+    await page.locator("#deviceResetDetails").evaluate(panel => { panel.open = true; });
+    await page.locator("#deviceResetConfirm").waitFor();
+    await check("phone reset");
+    await page.locator("#deviceResetDetails").evaluate(panel => { panel.open = false; });
+  }
   await page.tap("#entryModeBtn");
   await page.setViewportSize(layouts[1]);
   await page.tap("#toggleContainerKeyboardBtn");

@@ -16,7 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
-  <script src="./inventory-storage.js?v=112"></script>
+  <script src="./inventory-storage.js?v=126"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -1556,6 +1556,12 @@
     #clearDocumentInfo { margin: 0 0 10px; }
     #clearDocumentBtn { width: 100%; }
     #clearDocumentFeedback[hidden] { display: none; }
+    #deviceResetCard[hidden], #deviceResetCard [hidden] { display: none; }
+    #deviceResetCard .guide-copy { margin: 0; }
+    #deviceResetCard .confirm-panel p { text-transform: none; }
+    #deviceResetCard .confirm-row { grid-template-columns: minmax(0, 1fr); }
+    #deviceResetCard .confirm-row > * { width: 100%; min-width: 0; }
+    #deviceResetFeedback { margin: 12px 0 0; }
     #entryUnlockBtn { margin: 0 0 14px; }
     .entry-mode #auditGuide, .entry-mode #entrySyncBtn,
     .guide-actions[hidden], .guide-actions [hidden], #auditGuide[hidden], #finishClearDetails[hidden],
@@ -1889,7 +1895,7 @@
     }
 
     #inventoryApp #completionPanel[open] > summary { background: var(--greenSoft); }
-    #inventoryApp :is(#finishClearDetails, #clearDocumentDetails)[open] > summary { background: var(--redSoft); }
+    #inventoryApp :is(#finishClearDetails, #clearDocumentDetails, #deviceResetDetails)[open] > summary { background: var(--redSoft); }
 
     .confirm-panel {
       margin-top: 12px;
@@ -2279,7 +2285,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v125</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v126</span>
       </div>
     </header>
 
@@ -2997,6 +3003,27 @@
       </details>
     </section>
 
+    <section class="card secondary-section" id="deviceResetCard" hidden>
+      <details class="collapsible-section finish-clear" id="deviceResetDetails">
+        <summary class="section-toggle"><span>Clear Audit on This Device</span></summary>
+        <div class="section-body">
+          <p class="guide-copy"><strong id="deviceResetAudit"></strong></p>
+          <p class="guide-copy" id="deviceResetCounts"></p>
+          <div class="confirm-panel" id="deviceResetPanel" hidden>
+            <p id="deviceResetScope">Clears this audit’s entries, notes, photos, unfinished scans and SiteLink list here. Your computer, cloud and other audits stay unchanged. A recovery copy is saved on this device first.</p>
+            <p id="deviceResetWarning" hidden></p>
+            <label for="deviceResetConfirm">Type CLEAR to confirm</label>
+            <div class="confirm-row">
+              <input id="deviceResetConfirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"
+                aria-describedby="deviceResetAudit deviceResetCounts deviceResetScope deviceResetWarning" disabled />
+              <button id="deviceResetBtn" type="button" class="danger-solid" disabled>Clear Audit on This Device</button>
+            </div>
+          </div>
+          <div id="deviceResetFeedback" class="status" role="status" hidden></div>
+        </div>
+      </details>
+    </section>
+
   </main>
 
   <script>
@@ -3144,6 +3171,11 @@
     const clearDocumentDetails = document.getElementById("clearDocumentDetails");
     const clearDocumentInfo = document.getElementById("clearDocumentInfo");
     const clearDocumentBtn = document.getElementById("clearDocumentBtn");
+    const deviceResetCard = document.getElementById("deviceResetCard");
+    const deviceResetDetails = document.getElementById("deviceResetDetails");
+    const deviceResetConfirm = document.getElementById("deviceResetConfirm");
+    const deviceResetBtn = document.getElementById("deviceResetBtn");
+    const deviceResetFeedback = document.getElementById("deviceResetFeedback");
     const clearDocumentFeedback = document.getElementById("clearDocumentFeedback");
     const occupiedAuditText = document.getElementById("occupiedAuditText");
     const occupiedStatus = document.getElementById("occupiedStatus");
@@ -4229,6 +4261,7 @@
         newEntry: options.newEntry,
         resetCheckpoint: options.replaceAudit,
         beforeRestore: options.beforeRestore,
+        verifyRecovery: options.verifyRecovery,
         makeCheckpoint: () => buildRecoverySnapshot("AUTOMATIC DEVICE COPY", presetKey)
       }));
       if (ok) {
@@ -6318,7 +6351,113 @@
       }
     }
 
-    async function commitFinishedClear(keepDraft) {
+    function deviceResetMessage(message, type) {
+      setAuditDocumentStatus(message, type, deviceResetFeedback);
+    }
+
+    function resetDeviceConfirmation() {
+      deviceResetConfirm.value = "";
+      deviceResetBtn.disabled = true;
+      deviceResetMessage("", "");
+    }
+
+    function deviceResetWarning() {
+      const warnings = [];
+      if ((entries.length || deletedEntries.length) && hasUnsavedCloudChanges()) {
+        warnings.push("Changes have not been saved to the cloud. Save Scans to Cloud first if you need them on your computer.");
+      }
+      if (hasLocalEntryDraft()) warnings.push("An unfinished entry or scan is only on this device.");
+      return warnings.join(" ");
+    }
+
+    function hasDeviceResetData() {
+      return entries.length || deletedEntries.length || occupiedMaster.codes.length || hasLocalEntryDraft();
+    }
+
+    function renderDeviceReset() {
+      deviceResetCard.hidden = !mobileDevice || !phoneView;
+      if (deviceResetCard.hidden || !deviceResetDetails.open) return;
+      const unavailable = !auditStorageReady || auditNeedsRepair() || staleAuditPresets.has(activeCloudPresetKey);
+      const empty = !hasDeviceResetData();
+      if (!empty && deviceResetFeedback.classList.contains("success")) resetDeviceConfirmation();
+      document.getElementById("deviceResetAudit").textContent = cloudSettings().label;
+      document.getElementById("deviceResetCounts").textContent = unavailable
+        ? "Resolve the storage warning before clearing this audit."
+        : empty ? "There are no entries, drafts or uploaded list to clear."
+        : entries.length + " active · " + deletedEntries.length + " deleted · " + auditPhotoCount() +
+          " photos · " + occupiedMaster.codes.length + " on the list";
+      document.getElementById("deviceResetPanel").hidden = unavailable || empty;
+      const warning = document.getElementById("deviceResetWarning");
+      warning.textContent = deviceResetWarning();
+      warning.hidden = !warning.textContent;
+      deviceResetConfirm.disabled = unavailable || empty || finishClearInProgress;
+      deviceResetBtn.disabled = deviceResetConfirm.disabled || deviceResetConfirm.value.trim().toUpperCase() !== "CLEAR";
+      deviceResetBtn.setAttribute("aria-busy", String(finishClearInProgress));
+    }
+
+    async function clearAuditOnDevice() {
+      const presetKey = activeCloudPresetKey;
+      const revision = inventoryStorage.getAuditRevision(presetKey);
+      const form = currentEntryForm();
+      const current = () => mobileDevice && phoneView && !deviceResetCard.hidden && deviceResetDetails.open &&
+        !document.body.classList.contains("entry-mode") && deviceResetConfirm.value.trim().toUpperCase() === "CLEAR" &&
+        presetKey === activeCloudPresetKey && presetKey === selectedCloudPresetKey() &&
+        revision === inventoryStorage.getAuditRevision(presetKey) && form === currentEntryForm();
+      if (finishClearInProgress || !current() || !hasDeviceResetData() ||
+          !ensureCurrentAudit(presetKey, deviceResetMessage) || guardActiveWork(deviceResetMessage)) return;
+      const busy = () => cloudActionInProgress || localRecoveryWorking || importApplying || pendingImport ||
+        inventoryColumnPicker || editingSequence !== null || pendingDeleteSequence !== null ||
+        photoWorkPending() || exportInProgress || hasUnstoredScanChanges();
+      if (busy()) return deviceResetMessage("Finish the open edit, scan, transfer or import before clearing.", "warning");
+      const label = cloudSettings().label;
+      const warning = deviceResetWarning();
+      if (!confirm("Clear " + label + " on this device only?\n\n" +
+        entries.length + " active, " + deletedEntries.length + " deleted, " + auditPhotoCount() +
+        " photos, unfinished work and the SiteLink list (" + occupiedMaster.codes.length + " containers).\n\n" +
+        (warning ? warning + "\n\n" : "") +
+        "A recovery copy will be verified first. Your computer, cloud and other audits stay unchanged.")) {
+        resetDeviceConfirmation();
+        return deviceResetMessage("Canceled. Your audit is unchanged.", "info");
+      }
+
+      finishClearInProgress = true;
+      renderDeviceReset();
+      deviceResetMessage("Checking the recovery copy on this device…", "info");
+      try {
+        const scan = await readOcrDraft(presetKey);
+        if (!current() || busy() || !ensureCurrentAudit(presetKey, deviceResetMessage) ||
+            !sameOcrDraftRevision(ocrDraftReference(scan), storedOcrDraft) ||
+            (scan && (scan.presetKey !== presetKey || !scan.id || !scan.dataUrl)) ||
+            !saveEntryFormState(presetKey)) {
+          return deviceResetMessage("The audit or draft changed. Nothing was cleared. Reopen it and check the entries.", "warning");
+        }
+        const backup = prepareRecoverySnapshot("BEFORE DEVICE RESET", presetKey);
+        if (!backup) return deviceResetMessage("Could not prepare a recovery copy. Your audit was kept.", "error");
+        if (input.value.trim() || notesInput.value.trim()) backup.entryDraft = entryFormValues();
+        if (scan) backup.scanDraft = scan;
+        // Check that the same local restore path can read this copy before replacing anything.
+        readDeviceRecovery(backup, presetKey, true);
+        const draftId = entryDraftId(draftSnapshots.get(entryFormStateStorageKey(presetKey))?.raw);
+        const saved = await commitFinishedClear(false, {
+          beforeRestore: backup,
+          verifyRecovery: copy => current() && draftStillCurrent(presetKey) && sameRecoveryValue(copy, backup),
+          savedDraftId: draftId,
+          savedScan: ocrDraftReference(scan)
+        });
+        if (!saved) return deviceResetMessage("Could not save and verify the recovery copy. Your audit was kept.", "error");
+        deviceResetMessage(label + " cleared here. Undo in Backups & Recovery using Before Device Reset.", "success");
+      } catch {
+        deviceResetMessage("Could not verify the reset. Check your entries and device recovery copies before retrying.", "error");
+      } finally {
+        finishClearInProgress = false;
+        deviceResetConfirm.value = "";
+        renderDeviceReset();
+        updateFinishControls();
+      }
+    }
+
+    async function commitFinishedClear(keepDraft, deviceReset = null) {
+      const presetKey = activeCloudPresetKey;
       const snapshot = captureAuditState();
       chosenRecoveryId = "";
       entries = [];
@@ -6328,10 +6467,37 @@
       resetFinishConfirmation();
       finalExportSignature = "";
       editLocked = false;
-      const saveOk = await saveEntries(activeCloudPresetKey, { replaceAudit: true });
+      if (deviceReset) occupiedMaster = emptyOccupiedMaster();
+      const saveOk = await saveEntries(presetKey, {
+        replaceAudit: true, includeOccupiedMaster: Boolean(deviceReset), ...deviceReset
+      });
       if (!saveOk) restoreAuditState(snapshot);
       else {
-        // Keep the SiteLink data, but start a new handoff only after the clear commits.
+        if (deviceReset) {
+          // The exact draft IDs were retired in the audit transaction. On interruption,
+          // reopening will suppress only those drafts, never a newer scan from another tab.
+          input.value = notesInput.value = occupiedFileInput.value = "";
+          updateNumberFeedback();
+          if (!saveEntryFormState(presetKey)) {
+            // The transaction retired the old ID. Retyping the very same draft
+            // must still write a new ID if localStorage cleanup ran out of space.
+            const draft = draftSnapshots.get(entryFormStateStorageKey(presetKey));
+            if (draft) draft.value = currentEntryForm();
+          }
+          occupiedImportRequest++;
+          storedOcrDraft = null;
+          ocrDraftRead++;
+          resetOcrCrop(false);
+          setOcrStatus("Check all six characters against the photo before saving.", "");
+          if (deviceReset.savedScan) {
+            await changeOcrDraft(presetKey, deviceReset.savedScan, null).catch(() => false);
+          }
+          void refreshStoredOcrDraft();
+          setAuditDocumentStatus("");
+          setAuditDocumentStatus("", "", clearDocumentFeedback);
+          clearDocumentDetails.open = false;
+        }
+        // Start a new handoff only after the clear commits.
         const receiptKey = listReceiptKey();
         removeLocalStorageKeysQuietly([receiptKey, receiptKey + "_later"]);
         latestCloudList = null;
@@ -6353,6 +6519,7 @@
         setAuditDocumentStatus("Review the draft kept in Container Entry before scanning.", "warning", finishResult);
         finishResult.focus();
       }
+      return saveOk;
     }
 
     function csvEscape(value) {
@@ -7415,8 +7582,65 @@
       return true;
     }
 
+    function readDeviceRecovery(recovery, presetKey, versioned) {
+      if (!Array.isArray(recovery?.entries) || !Array.isArray(recovery?.deletedEntries) ||
+          (recovery.recoveryPresetKey && recovery.recoveryPresetKey !== presetKey)) {
+        throw new Error("Incomplete or mismatched device recovery copy");
+      }
+      if (versioned) {
+        if (recovery.recoveryPresetKey !== presetKey || recovery.transferType ||
+            (recovery.auditPreset !== undefined && recovery.auditPreset !== presetKey)) {
+          throw new Error("Mismatched device recovery copy");
+        }
+        validatePortableAuditBackup({
+          ...recovery, auditPreset: presetKey, backupFormatVersion: PORTABLE_BACKUP_VERSION
+        });
+      } else if (recovery.entries.some(row => !hasStoredInspection(row)) ||
+                 recovery.deletedEntries.some(row => !hasStoredInspection(row, true))) {
+        throw new Error("Incomplete legacy recovery copy");
+      }
+      const data = { ...dataFromJsonBackup(recovery), deviceRecovery: true };
+      if (invalidImportedEntries(data).length || duplicateImportedCodes(data).length || duplicateEntrySequences(data).length) {
+        throw new Error("Recovery copy contains invalid or duplicate entries");
+      }
+      const { entryDraft, scanDraft } = recovery;
+      if ((entryDraft || scanDraft) && (!versioned || recovery.recoveryReason !== "BEFORE DEVICE RESET" ||
+          (entryDraft && (invalidInspection(entryDraft) || typeof entryDraft.containerNumber !== "string" ||
+            typeof entryDraft.notes !== "string")) ||
+          (scanDraft && (scanDraft.presetKey !== presetKey || !scanDraft.id ||
+            !/^data:image\/(?:jpeg|png);base64,/i.test(scanDraft.dataUrl))))) {
+        throw new Error("Invalid unfinished work in device recovery copy");
+      }
+      return data;
+    }
+
+    async function restoreDeviceDrafts(recovery, presetKey) {
+      const { entryDraft, scanDraft } = recovery;
+      if (!entryDraft && !scanDraft) return true;
+      if (activeCloudPresetKey !== presetKey || hasLocalEntryDraft() || !ensureCurrentAudit(presetKey)) return false;
+      let saved = true;
+      if (entryDraft) {
+        sizeSelect.value = entryDraft.size;
+        setRadioValue("containerCondition", entryDraft.condition);
+        setRadioValue("containerStatus", entryDraft.status);
+        input.value = entryDraft.containerNumber;
+        notesInput.value = entryDraft.notes;
+        updateNumberFeedback();
+        saved = saveEntryFormState(presetKey);
+      }
+      if (scanDraft) {
+        // New identity so the previous reset marker cannot hide the restored scan.
+        const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+        const written = await changeOcrDraft(presetKey, null, { ...scanDraft, id, revision: 0 }).catch(() => false);
+        saved = saved && written;
+        if (activeCloudPresetKey === presetKey) await refreshStoredOcrDraft();
+      }
+      render();
+      return saved;
+    }
+
     async function restoreLastChange() {
-      if (localRecoveryWorking || requireUnlocked("restore a recovery copy", (m, type) => setStatus(m, type, localRecoveryStatus))) return;
+      if (finishClearInProgress || localRecoveryWorking || requireUnlocked("restore a recovery copy", (m, type) => setStatus(m, type, localRecoveryStatus))) return;
       const presetKey = selectedCloudPresetKey();
       const selectedId = localRecoverySelect.value;
       const selectedCopy = inventoryStorage.getRecoveryCopies(presetKey).find(copy => String(copy.id) === selectedId);
@@ -7442,32 +7666,14 @@
           restoreFeedback = ["This recovery copy is no longer available. Reload the app and choose another copy.", "warning"];
           return;
         }
-        if (!Array.isArray(recovery?.entries) || !Array.isArray(recovery?.deletedEntries) ||
-            (recovery.recoveryPresetKey && recovery.recoveryPresetKey !== presetKey)) {
-          throw new Error("Incomplete or mismatched device recovery copy");
-        }
-        if (selectedCopy.revision != null) {
-          if (recovery.recoveryPresetKey !== presetKey || recovery.transferType ||
-              (recovery.auditPreset !== undefined && recovery.auditPreset !== presetKey)) {
-            throw new Error("Mismatched device recovery copy");
-          }
-          validatePortableAuditBackup({
-            ...recovery, auditPreset: presetKey, backupFormatVersion: PORTABLE_BACKUP_VERSION
-          });
-        } else if (recovery.entries.some(row => !hasStoredInspection(row)) ||
-                   recovery.deletedEntries.some(row => !hasStoredInspection(row, true))) {
-          throw new Error("Incomplete legacy recovery copy");
-        }
-        const data = { ...dataFromJsonBackup(recovery), deviceRecovery: true };
-        if (invalidImportedEntries(data).length || duplicateImportedCodes(data).length || duplicateEntrySequences(data).length) {
-          throw new Error("Recovery copy contains invalid or duplicate entries");
-        }
+        const data = readDeviceRecovery(recovery, presetKey, selectedCopy.revision != null);
         const ok = confirm(
           "RESTORE DEVICE COPY FOR " + cloudSettings().label.toUpperCase() + "?\n\n" +
           "SAVED: " + formatLocalTime(recovery.recoveryCreatedAt) + "\n" +
           "ACTIVE ENTRIES: " + (recovery.entries || []).length + "\n" +
           "DELETED ENTRIES: " + (recovery.deletedEntries || []).length + "\n\n" +
           "PHOTOS: " + allImportedEntries(data).filter(item => item.photoDataUrl || item.photoThumbDataUrl).length + "\n" +
+          (recovery.entryDraft || recovery.scanDraft ? "INCLUDES UNFINISHED WORK ON THIS DEVICE.\n" : "") +
           (allImportedEntries(data).length ? "" : "WARNING: THIS COPY HAS NO SCANS.\n") +
           "REPLACES " + entries.length + " ACTIVE, " + deletedEntries.length + " DELETED AND " + auditPhotoCount() + " PHOTOS ON THIS DEVICE.\n" +
           "YOUR CURRENT AUDIT WILL BE SAVED AS A NEW RECOVERY COPY."
@@ -7476,6 +7682,10 @@
         if (!isSameAudit() || requireUnlocked("restore a recovery copy")) return;
         if (!await applyImportedData(data, "BEFORE RESTORING A RECOVERY COPY")) {
           restoreFeedback = ["Could not restore this recovery copy. Your audit is unchanged.", "error"];
+          return;
+        }
+        if (!await restoreDeviceDrafts(recovery, presetKey)) {
+          restoreFeedback = ["Audit restored. Some unfinished work could not be saved. Keep the Before Device Reset copy and check device storage.", "warning"];
           return;
         }
         restoreFeedback = ["Recovery copy restored. Your previous audit is available in the dated copies.", "success"];
@@ -8490,6 +8700,8 @@
       setAuditDocumentStatus("", "", backupDownloadStatus);
       finishClearDetails.open = false;
       clearDocumentDetails.open = false;
+      deviceResetDetails.open = false;
+      resetDeviceConfirmation();
       resetFinishConfirmation();
       setStatus("Ready for container entry.", "info");
       auditDiscrepancySearch.value = "";
@@ -8521,10 +8733,10 @@
     const reviewSavedBtn = document.getElementById("reviewSavedBtn");
     const savedDeviceView = readSmallStorageItem(deviceViewKey);
     // A narrow desktop preview still belongs to the computer. iPads can report a Mac user agent.
+    const mobileDevice = navigator.userAgentData?.mobile || /iPhone|iPod|iPad|Android/i.test(navigator.userAgent) ||
+      (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform));
     let phoneView = savedDeviceView === "phone" || (savedDeviceView !== "computer" &&
-      (navigator.userAgentData?.mobile || /iPhone|iPod|iPad|Android/i.test(navigator.userAgent) ||
-        (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform)) ||
-        matchMedia("(pointer: coarse) and (hover: none)").matches));
+      (mobileDevice || matchMedia("(pointer: coarse) and (hover: none)").matches));
     const listTransferStatus = document.getElementById("listTransferStatus");
     const sendListBtn = document.getElementById("sendListBtn");
     const loadListBtn = document.getElementById("loadListBtn");
@@ -8718,7 +8930,7 @@
     }
 
     async function checkForNewList() {
-      if (!phoneView || !auditStorageReady || cloudActionInProgress || navigator.onLine === false || document.hidden) return;
+      if (!phoneView || !auditStorageReady || cloudActionInProgress || finishClearInProgress || navigator.onLine === false || document.hidden) return;
       const watch = readSmallStorageItem(LIST_WATCH_KEY);
       if (!validListWatch(watch)) return;
       const settings = cloudSettings();
@@ -10542,6 +10754,7 @@
     }
 
     function renderCloudSaveState() {
+      renderDeviceReset();
       const hasAnyData = occupiedMaster.codes.length || entries.length || deletedEntries.length;
       const stale = staleAuditPresets.has(activeCloudPresetKey);
       const unavailable = !auditStorageReady || auditNeedsRepair(activeCloudPresetKey);
@@ -10783,6 +10996,7 @@
       if (!mayClear) {
         finishClearHint.textContent = cannotWrite ? storageMessage + "."
           : !hasEntries ? "There are no saved entries to clear on this device."
+          : finishOnComputer && mobileDevice ? "To clear entries and the list without exporting, use Clear Audit on This Device below."
           : finishOnComputer ? "To clear this device, export and lock its entries here. You can use Computer view on this device."
           : !editLocked ? "Select Final Export + Lock on this device, then type FINISHED below."
           : "Select Download Excel Again to enable clearing.";
@@ -10791,7 +11005,8 @@
       } else updateFinishControls();
       document.getElementById("auditFinalExportHelp").textContent = cannotWrite ? storageMessage + "."
         : finishOnComputer && !hasEntries ? "No saved entries on this device yet. Save a scan before exporting."
-        : finishOnComputer ? "To finish on your computer, save your scans to the cloud and wait for confirmation. Then select Get Scans from Phone on your computer. To clear this device, use the shortcut under Clear Completed Audit."
+        : finishOnComputer ? "To finish on your computer, save your scans to the cloud and wait for confirmation. Then select Get Scans from Phone on your computer." +
+          (mobileDevice ? " To reset just this device, use Clear Audit on This Device." : " To clear this device, use the shortcut under Clear Completed Audit.")
         : !hasEntries ? "After saving on your phone, use Get Scans from Phone in Audit Setup. Review your entries to finish."
         : !editLocked
         ? "Check the Final Inventory Report in Inventory Review first. Final Export + Lock downloads the Excel report and locks editing until you unlock it."
@@ -11221,11 +11436,13 @@
     }
 
     function setDeviceView(usePhone) {
-      if (usePhone === phoneView || cloudActionInProgress || guardActiveWork()) return;
+      if (usePhone === phoneView || cloudActionInProgress || finishClearInProgress || guardActiveWork()) return;
       if (inventoryColumnPicker) {
         showWorkNotice("Finish or cancel the list preview in Audit Setup before switching views.", "warning");
         return;
       }
+      deviceResetDetails.open = false;
+      resetDeviceConfirmation();
       phoneView = usePhone;
       storeListPreference(deviceViewKey, phoneView ? "phone" : "computer");
       listCheckGeneration++;
@@ -11281,6 +11498,12 @@
       if (!finishClearDetails.open) resetFinishConfirmation();
       else updateFinishControls();
     });
+    deviceResetDetails.addEventListener("toggle", () => {
+      if (!deviceResetDetails.open) resetDeviceConfirmation();
+      else renderDeviceReset();
+    });
+    deviceResetConfirm.addEventListener("input", renderDeviceReset);
+    deviceResetBtn.addEventListener("click", clearAuditOnDevice);
     finalExportBtn.addEventListener("click", () => exportXlsx(true));
     sendListBtn.addEventListener("click", () => transferInventoryList(true));
     loadListBtn.addEventListener("click", () => transferInventoryList(false));
@@ -11410,7 +11633,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v125 · " + label;
+      offlineBadge.textContent = "v126 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
