@@ -4159,9 +4159,13 @@ test("every keypad button works and a photo on a deleted row returns with its en
     assert.equal(await id("containerInput").inputValue(), "");
   }
   for (const char of "D88007") await key(char);
+  assert.deepEqual(await id("containerInput").evaluate(field => [
+    field.value, document.activeElement === field, field.inputMode, field.selectionStart, field.selectionEnd
+  ]), ["D88007", true, "none", 6, 6]);
   await key("Enter");
   await page.waitForFunction(() => entries.length === 1 && !auditWritePending);
   await click("toggleContainerKeyboardBtn");
+  assert.equal(await id("containerInput").getAttribute("inputmode"), "text");
   await expand("activeEntriesDetails");
   await page.getByRole("button", { name: "Delete D88007", exact: true }).click();
   assert.deepEqual(await codes(), ["D88007"]);

@@ -254,6 +254,8 @@
       inset: 0;
       height: 100%;
       min-height: 0;
+      /* Keep long native option text inside the transparent picker in older WebKit. */
+      contain: paint;
       opacity: 0;
       cursor: pointer;
     }
@@ -509,6 +511,7 @@
     }
 
     .keyboard-key {
+      touch-action: manipulation;
       min-height: 46px;
       padding: 8px 4px;
       border-radius: 10px;
@@ -1412,12 +1415,19 @@
     }
 
     .audit-download-actions {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+      display: flex;
+      flex-wrap: wrap;
       gap: 12px;
     }
 
-    .audit-download-actions button { width: 100%; }
+    .audit-download-actions button { flex: 1 1 18em; min-width: 0; }
+
+    .audit-download-actions button,
+    .ocr-crop-controls button {
+      white-space: normal;
+      line-height: 1.3;
+      padding-inline: 8px;
+    }
 
     #startScanningBtn, #entryUnlockBtn, .back-to-review {
       width: 100%; margin-top: 12px; font-size: 15px; min-height: 46px; white-space: normal;
@@ -1595,6 +1605,7 @@
     .audit-backups > summary::-webkit-details-marker { display: none; }
 
     .audit-backups > summary small {
+      display: inline-block;
       color: #59697e;
       font-size: 14px;
       font-weight: 500;
@@ -2268,7 +2279,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v122</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v123</span>
       </div>
     </header>
 
@@ -4658,7 +4669,8 @@
       button.className = "keyboard-key" + (className ? " " + className : "");
       button.textContent = label;
       button.setAttribute("aria-label", label);
-      button.addEventListener("pointerdown", event => event.preventDefault());
+      // Preserve the caret on mouse presses. Canceling pointerdown drops touch clicks in older WebKit.
+      button.addEventListener("mousedown", event => event.preventDefault());
       button.addEventListener("click", () => pressContainerKeyboardKey(key));
       return button;
     }
@@ -11286,7 +11298,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v122 · " + label;
+      offlineBadge.textContent = "v123 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
