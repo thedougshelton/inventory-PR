@@ -1,10 +1,13 @@
-const CACHE_NAME = "inventory-pr-" + self.registration.scope + "v129";
+const CACHE_NAME = "inventory-pr-" + self.registration.scope + "v131";
 const APP_PATHS = [
   "./",
   "./index.html",
-  "./inventory-storage.js?v=129",
-  "./ocr-priority-patch.js?v=85",
-  "./ocr-hard-rules.js?v=75",
+  "./inventory-storage.js?v=131",
+  "./vendor/inventory-label-link.js?v=131",
+  "./vendor/inventory-glyphs.js?v=131",
+  "./vendor/inventory-burst.js?v=131",
+  "./ocr-priority-patch.js?v=131",
+  "./ocr-hard-rules.js?v=131",
   "./xlsx-photo-embed.js?v=68",
   "./vendor/xlsx-import-0.20.3.min.js",
   "./vendor/xlsx.bundle.js",

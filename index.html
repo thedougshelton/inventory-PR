@@ -16,7 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
-  <script src="./inventory-storage.js?v=129"></script>
+  <script src="./inventory-storage.js?v=131"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -906,44 +906,51 @@
       padding: 8px;
     }
 
-    .ocr-character-previews {
-      display: flex;
-      justify-content: flex-start;
-      justify-content: safe center;
-      gap: 8px;
-      max-width: 100%;
-      overflow-x: auto;
-      padding: 2px 0;
-    }
-
-    .ocr-character-previews[hidden] {
-      display: none;
-    }
-
-    .ocr-character-preview {
-      flex: 0 0 104px;
-      display: grid;
-      gap: 3px;
-      padding: 5px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: #ffffff;
-      text-align: center;
-    }
-
-    .ocr-character-preview span {
-      font-size: 9px;
-      font-weight: 800;
-      line-height: 1.1;
-    }
-
-    .ocr-character-preview img {
+    .ocr-feature [hidden] { display: none !important; }
+    #openBurstBtn { color: #1e40af; border-color: #93c5fd; background: #eff6ff; }
+    #burstPanel { margin: 8px 0; }
+    #burstPanel .ocr-crop-canvas-wrap { touch-action: auto; }
+    #burstVideo { position: absolute; inset: 0; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; }
+    #burstPanel .ocr-crop-controls { margin-top: 8px; }
+    #burstHint, #learnScanLabel { font-size: 14px; font-weight: 500; text-transform: none; line-height: 1.4; }
+    #scanConfidence { font-weight: 800; border-radius: 6px; padding: 8px 10px; text-align: center; font-size: 16px; text-transform: none; }
+    #scanConfidence[data-level="high"] { color: #166534; background: #dcfce7; }
+    #scanConfidence[data-level="review"] { color: #854d0e; background: #fef3c7; }
+    #scanConfidence[data-level="unreadable"] { color: #991b1b; background: #fee2e2; }
+    #scanPositions { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+    #scanPositions span { background: white; text-align: center; font: bold 22px/1.6 monospace; border: 1px solid var(--border); border-radius: 6px; }
+    #scanPositions .uncertain { color: #92400e; background: #fef3c7; border: 2px dashed #b45309; }
+    #learnScanLabel { display: flex; align-items: center; gap: 10px; margin: 0; min-height: 44px; cursor: pointer; }
+    #learnScan { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0; }
+    #scanPreview {
       display: block;
-      width: 92px;
-      height: 72px;
+      width: 100%;
+      max-height: 180px;
       object-fit: contain;
-      background: #ffffff;
+      border-radius: 6px;
+      background: #fff;
     }
+    #scanEvidence, .pc-link, #pcReadStatus {
+      font-size: 14px;
+      line-height: 1.45;
+      text-transform: none;
+      overflow-wrap: anywhere;
+    }
+    #scanSuggestion {
+      background: #eff6ff;
+      border-color: #93c5fd;
+      color: #1e40af;
+      font-size: 20px;
+      letter-spacing: .05em;
+    }
+    .pc-link { margin-top: 6px; }
+    .pc-link summary { color: #1e40af; font-weight: 700; padding: 10px 2px; cursor: pointer; }
+    .pc-link p { margin: 2px 0 8px; }
+    #pcPairCode { font-size: 16px; margin-bottom: 6px; }
+    #pcLinkStatus, #pcReadStatus { margin: 4px 0; color: #334155; }
+    #scanEvidence { font-weight: 650; }
+    #ocrReviewInput::placeholder { font-size: 16px; font-weight: 500; text-transform: none; }
+    .ocr-review-panel, .ocr-crop-panel { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 
     .ocr-review-row {
       display: grid;
@@ -2285,7 +2292,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v129</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v131</span>
       </div>
     </header>
 
@@ -2675,10 +2682,33 @@
       </div>
 
       <div class="unit-photo-panel ocr-feature">
+        <button id="openBurstBtn" type="button" aria-controls="burstPanel" aria-expanded="false">Scan Multiple Frames</button>
+        <div id="burstPanel" hidden>
+          <p id="burstHint" role="status">Opening camera…</p>
+          <div class="ocr-crop-canvas-wrap">
+            <video id="burstVideo" muted autoplay playsinline aria-label="Live camera preview"></video>
+          </div>
+          <div class="ocr-crop-controls">
+            <button id="captureBurstBtn" class="primary" type="button" disabled>Capture 3 Frames</button>
+            <button id="rotateBurstBtn" type="button">Vertical Box</button>
+            <button id="stopBurstBtn" type="button">Stop Camera</button>
+          </div>
+        </div>
         <div class="photo-source-actions">
           <button id="scanContainerOcrBtn" type="button">Scan With Camera</button>
           <button id="chooseContainerOcrPhotoBtn" type="button">Choose Photo to Scan</button>
         </div>
+        <details class="pc-link" id="pcLink">
+          <summary id="pcSummary">Second read with PC AI (optional)</summary>
+          <p>On your computer, open <strong>Start Inventory Camera AI</strong> and leave it running. Enter its temporary code on this phone only. Keep the code private.</p>
+          <div id="pcPairForm">
+            <label for="pcPairCode">PC pairing code</label>
+            <input type="text" id="pcPairCode" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="24 characters" />
+          </div>
+          <button type="button" id="pcPairBtn">Connect to PC</button>
+          <p role="status" id="pcLinkStatus"></p>
+          <p>Tap <strong>Check with PC AI</strong> to send just the label in the green box to your PC through an encrypted link. This needs internet on both devices. Regular scans work offline.</p>
+        </details>
         <div id="ocrDraftActions" class="photo-source-actions ocr-draft-actions" hidden>
           <button id="ocrResumeDraftBtn" type="button">Resume Unfinished Scan</button>
           <button id="ocrDiscardDraftBtn" type="button">Discard Scan Draft</button>
@@ -2702,10 +2732,22 @@
             <button type="button" data-ocr-orientation="vertical">Vertical Box</button>
           </div>
           <div id="ocrReviewPanel" class="ocr-review-panel" hidden>
+            <img id="scanPreview" alt="Enlarged label inside the green box" hidden />
+            <div id="scanConfidence" role="status" hidden></div>
+            <div id="scanPositions" role="img" hidden></div>
+            <div id="scanEvidence" role="status"></div>
+            <button id="scanSuggestion" type="button" hidden>Use suggestion</button>
+            <button id="pcReadBtn" type="button" hidden>Check with PC AI</button>
+            <div id="pcReadStatus" role="status" hidden></div>
             <div class="ocr-review-label" id="ocrReviewHint" role="status">Compare all six characters with the photo.</div>
+            <label id="learnScanLabel" hidden>
+              <input id="learnScan" type="checkbox" autocomplete="off" />
+              Learn these character shapes on this device after I confirm. The photo stays unsaved.
+            </label>
             <div class="ocr-review-row">
               <input
                 id="ocrReviewInput"
+                placeholder="Type number"
                 type="text"
                 inputmode="text"
                 autocomplete="off"
@@ -2717,7 +2759,10 @@
               <button id="ocrUseVerifiedBtn" class="primary" type="button" aria-describedby="ocrReviewHint" disabled>Confirm &amp; Save</button>
             </div>
           </div>
-          <button id="ocrCancelCropBtn" type="button">Cancel Scan</button>
+          <div class="ocr-crop-controls">
+            <button id="retryScanBtn" type="button" hidden>Retake Photo</button>
+            <button id="ocrCancelCropBtn" type="button">Cancel Scan</button>
+          </div>
         </div>
       </div>
 
@@ -4111,6 +4156,7 @@
       if (staleAuditPresets.has(presetKey)) return;
       staleAuditPresets.add(presetKey);
       if (presetKey !== activeCloudPresetKey) return;
+      resetPcRead();
       showStorageState(presetKey);
       renderLockState();
       renderImportPreview();
@@ -4202,7 +4248,7 @@
     }
 
     function updateScanPickers() {
-      scanContainerOcrBtn.disabled = chooseContainerOcrPhotoBtn.disabled = auditWritePending || editLocked ||
+      openBurstBtn.disabled = scanContainerOcrBtn.disabled = chooseContainerOcrPhotoBtn.disabled = auditWritePending || editLocked ||
         exportInProgress || attachingPhoto || Boolean(ocrPhotoRequest) || ocrScanRunning || ocrSavingEntry ||
         !auditStorageReady || auditNeedsRepair(activeCloudPresetKey) || staleAuditPresets.has(activeCloudPresetKey);
     }
@@ -4367,50 +4413,18 @@
       return isValid(normalized) && !IGNORED_UPLOADED_UNIT_CODES.has(normalized);
     }
 
-    const STANDARD_CONTAINER_CODE = /^(?:[BCD]\d{5}|(?:ZM|TR|PS)\d{4}|[378]\d{5})$/;
+    const STANDARD_CONTAINER_CODE = /^[BCD378]\d{5}$/;
+    // Previously accepted codes must still import, restore and work with manual entry.
+    const IMPORT_AND_MANUAL_CODE = /^(?:[BCD]\d{5}|(?:ZM|TR|PS)\d{4}|[378]\d{5})$/;
 
     function isOcrContainerCode(code) {
       return STANDARD_CONTAINER_CODE.test(normalizeCode(code));
     }
 
     function confirmManualCode(code) {
-      return isOcrContainerCode(code) || confirm(
+      return IMPORT_AND_MANUAL_CODE.test(normalizeCode(code)) || confirm(
         code + " is an unusual container number. Check all six characters on the container before saving. Save this number as entered?"
       );
-    }
-
-    // The priority scanner replaces this global fallback when its script loads.
-    var ocrLiteralCandidateCodes = function (text) {
-      const candidates = new Set();
-      const normalized = normalizeUpperText(text);
-      const groups = normalized
-        .split(/[^A-Z0-9]+/)
-        .map(group => group.trim())
-        .filter(Boolean);
-      const compact = normalized.replace(/[^A-Z0-9]+/g, "");
-      if (compact && !groups.includes(compact)) groups.push(compact);
-
-      groups.forEach(group => {
-        for (let index = 0; index <= group.length - 6; index += 1) {
-          const code = group.slice(index, index + 6);
-          if (isOcrContainerCode(code) && !IGNORED_UPLOADED_UNIT_CODES.has(code)) {
-            candidates.add(code);
-          }
-        }
-      });
-
-      return [...candidates];
-    };
-
-    function ocrPreviewCandidateTexts(text) {
-      const normalized = normalizeUpperText(text);
-      const groups = normalized
-        .split(/[^A-Z0-9]+/)
-        .map(group => group.trim())
-        .filter(group => group.length >= 4 && group.length <= 8);
-      const compact = normalized.replace(/[^A-Z0-9]+/g, "");
-      if (compact.length >= 4 && compact.length <= 8) groups.push(compact);
-      return [...new Set(groups)].slice(0, 4);
     }
 
     function openOcrDraftDatabase() {
@@ -4529,72 +4543,73 @@
       if (auditStorageReady) renderCloudSaveState();
     }
 
-    function snapshotOcrDraft(state) {
-      return {
-        presetKey: state.presetKey,
-        id: state.id,
-        writer: state.writer,
-        dataUrl: state.dataUrl,
-        orientation: ocrCropOrientation,
-        zoom: state.zoom,
-        offsetX: state.offsetX,
-        offsetY: state.offsetY,
-        reviewCode: ocrReviewPanel.hidden ? null : ocrReviewInput.value
-      };
+    // New camera work is transient. Older saved drafts are read-only until
+    // explicitly discarded or their matching entry has committed successfully.
+    function updateScanSaveStatus(state) {
+      ocrDraftSaveStatus.hidden = !state || ocrSavingEntry;
+      ocrDraftSaveStatus.className = "unit-photo-status info";
+      ocrDraftSaveStatus.textContent = !state ? "" : state.stored
+        ? "Original draft kept. New changes stay here until you confirm."
+        : "Not saved. Keep this page open until you confirm the number.";
     }
 
-    function ocrDraftSettings(draft) {
-      return JSON.stringify([draft.orientation, draft.zoom, draft.offsetX, draft.offsetY, draft.reviewCode]);
+    const scanConfidence = document.getElementById("scanConfidence");
+    const scanPositions = document.getElementById("scanPositions");
+    const learnScan = document.getElementById("learnScan");
+    const learnScanLabel = document.getElementById("learnScanLabel");
+    const retryScanBtn = document.getElementById("retryScanBtn");
+
+    function readGlyphSamples(presetKey) {
+      try {
+        const samples = JSON.parse(localStorage.getItem("inventory-pr-glyphs-v1-" + presetKey) ?? "[]");
+        return window.InventoryGlyphs?.validSamples(samples) ? samples : null;
+      } catch { return null; }
     }
 
-    function updateScanSaveStatus(state, pending = false) {
-      if (state) state.draftPending = pending;
-      if (state !== ocrCropState) return;
-      const confirmed = state?.stored && !state.stale && state.queuedSettings !== null;
-      ocrDraftSaveStatus.hidden = ocrSavingEntry || (!pending && !confirmed);
-      ocrDraftSaveStatus.className = "unit-photo-status " + (pending ? "info" : "success");
-      ocrDraftSaveStatus.textContent = pending ? "Saving scan draft… Keep this page open." :
-        confirmed ? "Scan draft saved on this device." : "";
-    }
-
-    function saveOcrDraftChanges() {
-      const state = ocrCropState;
-      if (!state?.stored || state.stale) return;
-      const draft = snapshotOcrDraft(state);
-      const settings = ocrDraftSettings(draft);
-      if (state.queuedSettings === settings) return;
-      state.queuedSettings = settings;
-      updateScanSaveStatus(state, true);
-      const write = state.writeQueue.then(async () => {
-        if (state.stale) return;
-        const expected = ocrDraftReference(state);
-        const revision = expected.revision + 1;
-        try {
-          const saved = await changeOcrDraft(state.presetKey, expected, { ...draft, revision });
-          if (saved) {
-            state.revision = revision;
-            if (sameOcrDraftRevision(storedOcrDraft, expected)) storedOcrDraft = ocrDraftReference(state);
-            if (ocrCropState === state && state.queuedSettings === settings) setOcrDraftWarning("");
-          } else {
-            state.stale = true;
-            if (ocrCropState === state) {
-              setOcrDraftWarning("The saved scan draft changed in another tab. This crop is open on this page only.");
-            }
-          }
-        } catch {
-          if (state.queuedSettings === settings) {
-            state.queuedSettings = null;
-            if (ocrCropState === state) {
-              setOcrDraftWarning("These scan changes could not be saved on this device. Finish the scan before closing the page.");
-            }
-          }
+    function learnConfirmedGlyphs(presetKey, features, code) {
+      // No writes before a durable entry. Never overwrite damaged examples or
+      // turn a training/storage error into a false audit-save failure.
+      if (!features) return "";
+      try {
+        const samples = readGlyphSamples(presetKey);
+        if (samples) {
+          const next = InventoryGlyphs.learn(samples, features, code);
+          if (next.length === samples.length) return " No new shapes added.";
+          localStorage.setItem("inventory-pr-glyphs-v1-" + presetKey, JSON.stringify(next));
+          return " Character shapes learned on this device.";
         }
-      });
-      const pending = write.finally(() => {
-        // Only acknowledge the newest settings after the IndexedDB transaction commits.
-        if (state.writeQueue === pending) updateScanSaveStatus(state);
-      });
-      state.writeQueue = pending;
+      } catch {}
+      return " The reader could not store new shapes.";
+    }
+
+    function resetScanAssessment() {
+      scanConfidence.hidden = scanPositions.hidden = learnScanLabel.hidden = true;
+      scanConfidence.textContent = scanPositions.textContent = "";
+      scanPositions.removeAttribute("aria-label");
+      learnScan.checked = false;
+    }
+
+    function showScanAssessment(read) {
+      resetScanAssessment();
+      const level = read.high && read.code && !read.conflict ? "high"
+        : read.code || read.conflict || read.positions ? "review" : "unreadable";
+      scanConfidence.dataset.level = level;
+      scanConfidence.textContent = {high: "High confidence", review: "Needs review", unreadable: "Unable to verify"}[level];
+      scanConfidence.hidden = false;
+      learnScanLabel.hidden = !read.features;
+      if (read.positions) {
+        const labels = [];
+        for (const [index, character] of [...read.positions].entries()) {
+          const tile = document.createElement("span");
+          const uncertain = character === "?" || read.uncertain?.includes(index);
+          tile.textContent = character;
+          tile.classList.toggle("uncertain", uncertain);
+          labels.push((index + 1) + " " + (uncertain ? "check " : "") + (character === "?" ? "unclear" : character));
+          scanPositions.appendChild(tile);
+        }
+        scanPositions.setAttribute("aria-label", labels.join(", "));
+        scanPositions.hidden = false;
+      }
     }
 
     function setOcrStatus(message, type) {
@@ -4602,22 +4617,68 @@
       ocrStatus.className = "unit-photo-status" + (type ? " " + type : "");
     }
 
+    const scanEvidence = document.getElementById("scanEvidence");
+    const scanSuggestion = document.getElementById("scanSuggestion");
+    const scanPreview = document.getElementById("scanPreview");
+    let scanRead = null;
+
+    // The review field is a human decision. The scanner and PC only propose a
+    // complete label, and neither can call the entry or cloud save functions.
+    function showScanEvidence(read, note = "") {
+      scanRead = read;
+      showScanAssessment(read);
+      ocrReviewPanel.hidden = false;
+      const preview = ocrCropDataUrl();
+      if (preview) scanPreview.src = preview;
+      else scanPreview.removeAttribute("src");
+      scanPreview.hidden = !preview;
+      const message = read.conflict ? "The readings disagree. Check the label and type all six characters or retake the photo."
+        : read.code ? "Use this number only if all six characters match the label."
+        : read.positions ? "Check the highlighted characters on the container. Type the full number or retake the photo."
+        : "No clear six-character reading. Type the number or retake the photo.";
+      scanEvidence.textContent = (read.code && read.frameCount > 1 ? read.agreed + " of " + read.frameCount + " frames agree. " : "") + message;
+      scanSuggestion.hidden = !read.code;
+      scanSuggestion.textContent = read.code ? "Use " + read.code : "Use suggestion";
+      setOcrStatus(note || (read.code ? "Check the photo below." : "Check the label before saving."), "warning");
+      setStatus("Photo ready for review. No entry saved.", "info");
+      updateOcrReviewButton();
+    }
+
+    scanSuggestion.addEventListener("click", () => {
+      if (editLocked || ocrPhotoRequest || ocrScanRunning || ocrSavingEntry || ocrReviewPanel.hidden ||
+          ocrCropState?.presetKey !== activeCloudPresetKey || !scanRead?.code || ocrReviewInput.value) return;
+      if (pcRequest?.kind === "read") return;
+      ocrReviewInput.value = scanRead.code;
+      updateOcrReviewButton();
+    });
+
     function resetOcrReview() {
       ocrReviewPanel.hidden = true;
       ocrReviewInput.value = "";
       ocrUseVerifiedBtn.disabled = true;
-      for (const id of ["ocrSuggestionButtons", "ocrCharacterPreviews"]) {
-        const panel = document.getElementById(id);
-        if (panel) {
-          panel.replaceChildren();
-          panel.hidden = true;
-        }
-      }
-      void saveOcrDraftChanges();
+      scanRead = null;
+      resetScanAssessment();
+      scanSuggestion.hidden = true;
+      scanSuggestion.textContent = "Use suggestion";
+      scanEvidence.textContent = "";
+      scanPreview.removeAttribute("src");
+      scanPreview.hidden = true;
+      resetPcRead();
     }
 
     function updateOcrReviewButton() {
       const code = normalizeField(ocrReviewInput, normalizeCode);
+      scanSuggestion.hidden = !scanRead?.code || Boolean(code);
+      scanEvidence.hidden = Boolean(code);
+      const changed = Boolean(code) && code !== scanRead?.code;
+      scanPositions.hidden = changed || !scanRead?.positions;
+      scanConfidence.hidden = changed || !scanConfidence.textContent;
+      retryScanBtn.hidden = ocrReviewPanel.hidden || Boolean(scanRead?.code) || Boolean(code);
+      retryScanBtn.disabled = scanContainerOcrBtn.disabled;
+      retryScanBtn.textContent = ocrCropState?.frames?.length > 1 ? "Retake Frames"
+        : ocrCropState?.fromLibrary ? "Choose Another Photo" : "Retake Photo";
+      learnScan.disabled = editLocked || ocrSavingEntry || ocrScanRunning || Boolean(ocrPhotoRequest);
+      updatePcReadButton();
       ocrUseVerifiedBtn.disabled = editLocked || Boolean(ocrPhotoRequest) || ocrScanRunning || ocrSavingEntry || !ocrCropState || !isOcrContainerCode(code);
       if (!ocrReviewPanel.hidden) {
         const warning = code.length > 6 ? "Too many characters. Check the 6 characters in the photo."
@@ -4625,17 +4686,17 @@
         ocrReviewInput.setCustomValidity(warning);
         const mismatch = isOcrContainerCode(code) && occupiedMaster.codes.length && !isMonthlyPhysicalMatch(code);
         const hint = document.getElementById("ocrReviewHint");
+        hint.hidden = !code && Boolean(scanRead);
         hint.classList.toggle("warning", Boolean(warning || mismatch));
         const text = warning || (mismatch ? code + " is missing from the list. " : "") + "Compare all six characters with the photo.";
         if (hint.textContent !== text) hint.textContent = text;
       }
-      void saveOcrDraftChanges();
     }
 
     function updateOcrControls() {
       const photoBusy = Boolean(ocrPhotoRequest) || ocrScanRunning || ocrSavingEntry;
       ocrUseVerifiedBtn.textContent = ocrSavingEntry ? "Saving…" : "Confirm & Save";
-      if (ocrCropState) updateScanSaveStatus(ocrCropState, ocrCropState.draftPending);
+      updateScanSaveStatus(ocrCropState);
       updateScanPickers();
       ocrDraftActions.hidden = !storedOcrDraft || !ocrCropPanel.hidden;
       ocrResumeDraftBtn.disabled = editLocked || photoBusy;
@@ -4662,6 +4723,172 @@
         ocrReviewInput.focus();
       }
     }
+
+    // A pairing lasts only in this page. Each check gets a new socket and
+    // request ID. Never queue a crop, retry it or send it on reconnect.
+    const pcPairBtn = document.getElementById("pcPairBtn");
+    const pcPairCode = document.getElementById("pcPairCode");
+    const pcLinkStatus = document.getElementById("pcLinkStatus");
+    const pcReadBtn = document.getElementById("pcReadBtn");
+    const pcReadStatus = document.getElementById("pcReadStatus");
+    let pairedPc = "";
+    let pcRequest = null;
+
+    function updatePcReadButton() {
+      const busy = pcRequest?.kind === "read";
+      scanSuggestion.disabled = busy || editLocked || ocrSavingEntry || ocrScanRunning || Boolean(ocrPhotoRequest);
+      pcReadBtn.hidden = !pairedPc || ocrReviewPanel.hidden || Boolean(ocrReviewInput.value);
+      pcReadBtn.disabled = !canEditAuditRecords() || ocrScanRunning || ocrSavingEntry || Boolean(ocrPhotoRequest) ||
+        !ocrCropState || (!busy && (navigator.onLine === false || Boolean(ocrReviewInput.value) || Boolean(scanRead?.checked)));
+      pcReadBtn.textContent = busy ? "Stop PC check" : navigator.onLine === false ? "PC check needs internet"
+        : scanRead?.checked ? "PC check complete" : "Check with PC AI";
+    }
+
+    function pcNotice(text) {
+      pcReadStatus.textContent = text;
+      pcReadStatus.hidden = !text;
+    }
+
+    function resetPcRead() {
+      if (pcRequest?.kind === "read") {
+        pcRequest.controller.abort();
+        pcRequest = null;
+      }
+      pcNotice("");
+      updatePcReadButton();
+    }
+
+    function updatePairControls(text) {
+      const connecting = pcRequest?.kind === "pair";
+      pcPairBtn.textContent = connecting ? "Cancel connection" : pairedPc ? "Disconnect PC" : "Connect to PC";
+      pcPairCode.disabled = connecting;
+      document.getElementById("pcPairForm").hidden = Boolean(pairedPc);
+      document.getElementById("pcSummary").textContent = pairedPc ? "PC AI paired · Settings" : "Second read with PC AI (optional)";
+      pcLinkStatus.textContent = text;
+      updatePcReadButton();
+    }
+
+    function disconnectPc() {
+      pcRequest?.controller.abort();
+      pcRequest = null;
+      pairedPc = "";
+      pcPairCode.value = "";
+      pcNotice("");
+      updatePairControls("");
+    }
+
+    async function contactPc(code, request, crop) {
+      const signal = request.controller.signal;
+      let finish, fail, pendingId;
+      const link = await window.InventoryLabelLink.connect({
+        url: DEFAULT_CLOUD_URL, anonKey: DEFAULT_CLOUD_PUBLISHABLE_KEY, code, signal,
+        onMessage(message) {
+          if (message.id === pendingId && ["ready", "error", "result"].includes(message.type)) finish(message);
+        },
+        onClose() { fail?.(new Error("Disconnected")); }
+      });
+      const abort = () => fail?.(new Error("Stopped"));
+      signal.addEventListener("abort", abort, { once: true });
+      async function exchange(body, timeout) {
+        if (signal.aborted) throw new Error("Stopped");
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        pendingId = id;
+        const answer = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+        const timer = setTimeout(() => fail(new Error("Timed out")), timeout);
+        try {
+          link.send({ ...body, id }).catch(fail);
+          return await answer;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      try {
+        const hello = await exchange({ type: "ping" }, 8000);
+        if (hello.type !== "ready" || signal.aborted || pcRequest !== request) throw new Error("Unavailable");
+        if (!crop) return;
+        return await exchange({ type: "read", ...crop }, 195000);
+      } finally {
+        signal.removeEventListener("abort", abort);
+        link.close();
+      }
+    }
+
+    pcPairBtn.addEventListener("click", async () => {
+      if (pairedPc || pcRequest) return disconnectPc();
+      if (!window.InventoryLabelLink || !window.crypto?.subtle) {
+        return updatePairControls("PC checks need the secure Inventory website. On-device scanning is still available.");
+      }
+      if (navigator.onLine === false) return updatePairControls("Connect to the internet to pair with your computer.");
+      const code = window.InventoryLabelLink.normalizeCode(pcPairCode.value);
+      if (!code) return updatePairControls("Enter all 24 characters from the PC window.");
+      const request = pcRequest = { kind: "pair", controller: new AbortController() };
+      updatePairControls("Contacting your PC…");
+      try {
+        await contactPc(code, request);
+        if (pcRequest !== request) return;
+        pairedPc = code;
+        pcPairCode.value = "";
+        pcRequest = null;
+        updatePairControls("Paired for this page. After scanning, select Check with PC AI before choosing a number.");
+      } catch {
+        if (pcRequest !== request) return;
+        pcRequest = null;
+        updatePairControls("PC unavailable. Check the code and keep the Camera AI window open on your computer.");
+      }
+    });
+
+    pcReadBtn.addEventListener("click", async () => {
+      if (pcRequest?.kind === "read") return resetPcRead();
+      if (!pairedPc || pcRequest || pcReadBtn.disabled || ocrReviewPanel.hidden || ocrReviewInput.value ||
+          ocrCropState?.presetKey !== activeCloudPresetKey || !canEditAuditRecords()) return;
+      const target = ocrCropState;
+      const request = pcRequest = { kind: "read", controller: new AbortController() };
+      updatePcReadButton();
+      pcNotice("Checking the label with your PC. You can stop or type it yourself.");
+      try {
+        const jpeg = ocrCropDataUrl(true).split(",")[1];
+        if (!jpeg) throw new Error("No crop");
+        const reply = await contactPc(pairedPc, request, { jpeg, orientation: ocrCropOrientation });
+        if (request !== pcRequest || target !== ocrCropState || target.presetKey !== activeCloudPresetKey ||
+            ocrReviewPanel.hidden || ocrReviewInput.value || !canEditAuditRecords()) return;
+        if (reply.type === "error" && reply.reason === "busy") return pcNotice("Your PC is busy. Try again shortly.");
+        if (reply.type !== "result") throw new Error("PC unavailable");
+        const code = reply.code;
+        if (typeof code !== "string" || !STANDARD_CONTAINER_CODE.test(code) || IGNORED_UPLOADED_UNIT_CODES.has(code)) {
+          pcNotice("PC AI could not read all six characters. Check the label yourself or retake the photo.");
+          return;
+        }
+        if (scanRead?.conflict || (scanRead?.code && scanRead.code !== code)) {
+          showScanEvidence({ conflict: true, checked: true });
+          pcNotice("PC AI could not verify a single reading. Use the original label.");
+        } else if (scanRead?.code === code) {
+          scanRead.checked = true;
+          pcNotice("Both readers suggest " + code + ". Check it against the photo before selecting it.");
+        } else {
+          // One model alone is never sufficient for a one-tap choice.
+          pcNotice("PC AI suggests " + code + ". The scanner could not confirm it. Verify the label and type it yourself.");
+        }
+      } catch {
+        if (pcRequest === request) pcNotice("PC check unavailable. Keep your scan and use the label to verify the number.");
+      } finally {
+        if (pcRequest === request) {
+          pcRequest = null;
+          updatePcReadButton();
+        }
+      }
+    });
+    window.addEventListener("online", updatePcReadButton);
+    window.addEventListener("offline", () => {
+      if (pcRequest?.kind === "read") {
+        resetPcRead();
+        pcNotice("PC check interrupted. You can continue on this device.");
+      }
+      updatePcReadButton();
+    });
+    window.addEventListener("pagehide", disconnectPc);
+    ocrReviewInput.addEventListener("input", () => {
+      if (pcRequest?.kind === "read") resetPcRead();
+    });
 
     function setStatus(message, type, statusElement = statusBox) {
       statusElement.textContent = normalizeUpperText(message);
@@ -4972,6 +5199,9 @@
     }
 
     function resetOcrCrop(refreshDraft = true) {
+      stopBurst();
+      ocrScanCropBtn.textContent = "Scan Cropped Photo";
+      ocrCropCanvas.width = 0;
       pendingOcrPicker = null;
       ocrPhotoRequest = null;
       ocrCropState = null;
@@ -5052,59 +5282,67 @@
       renderOcrCropPreview();
     }
 
-    function ocrCropDataUrl() {
+    function ocrCropDataUrl(forPc = false, image = ocrCropState?.image) {
       if (!ocrCropState) return "";
-      const previewCanvas = ocrCropCanvas;
-      if (!previewCanvas.width || !previewCanvas.height) renderOcrCropPreview();
-      const bounds = ocrCropDrawBounds(ocrCropState, previewCanvas);
-      const crop = ocrCropBox(previewCanvas);
-      const source = {
-        x: Math.max(0, (crop.x - bounds.drawX) / bounds.scale),
-        y: Math.max(0, (crop.y - bounds.drawY) / bounds.scale),
-        width: Math.min(ocrCropState.image.width, crop.width / bounds.scale),
-        height: Math.min(ocrCropState.image.height, crop.height / bounds.scale)
-      };
-      source.width = Math.max(1, Math.min(source.width, ocrCropState.image.width - source.x));
-      source.height = Math.max(1, Math.min(source.height, ocrCropState.image.height - source.y));
-
-      const padX = source.width * (ocrCropOrientation === "vertical" ? 0.18 : 0.16);
-      const padY = source.height * (ocrCropOrientation === "vertical" ? 0.14 : 0.22);
-      const paddedRight = Math.min(ocrCropState.image.width, source.x + source.width + padX);
-      const paddedBottom = Math.min(ocrCropState.image.height, source.y + source.height + padY);
-      source.x = Math.max(0, source.x - padX);
-      source.y = Math.max(0, source.y - padY);
-      source.width = Math.max(1, paddedRight - source.x);
-      source.height = Math.max(1, paddedBottom - source.y);
-
+      if (!ocrCropCanvas.width || !ocrCropCanvas.height) renderOcrCropPreview();
+      const bounds = ocrCropDrawBounds({ ...ocrCropState, image }, ocrCropCanvas);
+      const crop = ocrCropBox(ocrCropCanvas);
+      // Intersect all four edges with the source. Never include padding outside
+      // the green box or fall back to returning the original photo.
+      const left = Math.max(0, Math.ceil((crop.x - bounds.drawX) / bounds.scale));
+      const top = Math.max(0, Math.ceil((crop.y - bounds.drawY) / bounds.scale));
+      const width = Math.min(image.width, Math.floor((crop.x + crop.width - bounds.drawX) / bounds.scale)) - left;
+      const height = Math.min(image.height, Math.floor((crop.y + crop.height - bounds.drawY) / bounds.scale)) - top;
+      if (width <= 0 || height <= 0) return "";
       const output = document.createElement("canvas");
-      const sourceLongSide = Math.max(source.width, source.height);
-      const targetLongSide = Math.min(1600, Math.max(1000, sourceLongSide));
-      const scale = targetLongSide / sourceLongSide;
-      output.width = Math.max(1, Math.round(source.width * scale));
-      output.height = Math.max(1, Math.round(source.height * scale));
-      const context = output.getContext("2d", { alpha: false });
-      if (!context) return ocrCropState.dataUrl;
-      context.fillStyle = "#FFFFFF";
-      context.fillRect(0, 0, output.width, output.height);
-      context.drawImage(ocrCropState.image, source.x, source.y, source.width, source.height, 0, 0, output.width, output.height);
-      return output.toDataURL("image/jpeg", 0.94);
+      const longest = Math.max(width, height);
+      const targets = forPc ? [1120, 880, 640] : [Math.min(1600, Math.max(1000, longest))];
+      for (const size of targets) {
+        const scale = forPc ? Math.min(1, size / longest) : size / longest;
+        output.width = Math.max(1, Math.round(width * scale));
+        output.height = Math.max(1, Math.round(height * scale));
+        const context = output.getContext("2d", { alpha: false });
+        if (!context) return "";
+        context.drawImage(image, left, top, width, height, 0, 0, output.width, output.height);
+        const url = output.toDataURL("image/jpeg", forPc ? 0.85 : 0.94);
+        if (url.startsWith("data:image/jpeg;base64,") && (!forPc || url.length - 23 <= 160 * 1024)) return url;
+      }
+      return "";
     }
 
     function hasUnstoredScanChanges() {
-      return Boolean(ocrCropState && (!ocrCropState.stored || ocrCropState.stale ||
-        ocrCropState.queuedSettings === null || !sameOcrDraftRevision(ocrDraftReference(ocrCropState), storedOcrDraft)));
+      return Boolean(ocrCropState);
     }
 
     function chooseOcrPhoto(picker) {
       if (ocrPhotoRequest || ocrScanRunning || ocrSavingEntry || requireUnlocked("scan a container number")) return;
-      void requestStorageProtection();
-      if (hasUnstoredScanChanges()) {
-        setOcrStatus("This scan is open only on this page. Finish it or tap Cancel Scan before choosing a new photo.", "warning");
-        return;
-      }
-      pendingOcrPicker = { picker, presetKey: activeCloudPresetKey, replacedDraft: storedOcrDraft, openState: ocrCropState };
+      pendingOcrPicker = { picker, presetKey: activeCloudPresetKey, openState: ocrCropState };
       picker.value = "";
       picker.click();
+    }
+
+    function useScanImages(selection, images, orientation) {
+      if (selection !== ocrPhotoRequest || selection.presetKey !== activeCloudPresetKey ||
+          selection.openState !== ocrCropState || !canEditAuditRecords() || ocrSavingEntry || ocrScanRunning) return;
+      if (selection.openState && !confirm("Replace the open scan with the new photo? Any saved draft will stay on this device.")) {
+        setOcrStatus("Previous scan kept.", "info");
+        return;
+      }
+      resetOcrReview();
+      ocrCropDragPoint = null;
+      const state = showOcrDraft({
+        presetKey: selection.presetKey, orientation,
+        id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+        dataUrl: images[0].src
+      }, images[0]);
+      state.frames = images;
+      state.fromLibrary = selection.picker === ocrLibraryInput;
+      const multiple = images.length > 1;
+      ocrScanCropBtn.textContent = multiple ? "Scan " + images.length + " Frames" : "Scan Cropped Photo";
+      setOcrStatus((multiple ? images.length + " frames captured. " : "") +
+        "Fit one complete number in the green box. Zoom or drag to adjust.", "info");
+      setStatus("Fit the number in the green box, then tap " + ocrScanCropBtn.textContent + ".", "info");
+      if (multiple) ocrCropPanel.scrollIntoView({block: "nearest"});
     }
 
     async function openOcrCropFromPhoto(picker) {
@@ -5113,76 +5351,21 @@
       pendingOcrPicker = null;
       const file = picker.files?.[0];
       picker.value = "";
-      if (!file || ocrSavingEntry || ocrPhotoRequest || selection.openState !== ocrCropState ||
+      if (!file || ocrSavingEntry || ocrScanRunning || ocrPhotoRequest || selection.openState !== ocrCropState ||
           selection.presetKey !== activeCloudPresetKey || requireUnlocked("scan a container number")) return;
-      if (selection.replacedDraft && !confirm("Replace the unfinished scan for this audit with the new photo?")) return;
-
       ocrPhotoRequest = selection;
       setOcrStatus("Preparing the selected photo…", "info");
       updateOcrControls();
-
       try {
-        const originalImageData = await prepareOcrSourcePhoto(file);
+        const original = await prepareOcrSourcePhoto(file);
         if (ocrPhotoRequest !== selection) return;
-        const image = await loadImageFromDataUrl(originalImageData);
-        if (ocrPhotoRequest !== selection) return;
-        const draft = {
-          presetKey: selection.presetKey,
-          id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
-          revision: 0,
-          dataUrl: originalImageData,
-          orientation: ocrCropOrientation,
-          zoom: 1,
-          offsetX: 0,
-          offsetY: 0,
-          reviewCode: null
-        };
-        // Keep the previous scan and reviewed number until the replacement is usable and committed.
-        let saved = false;
-        let warning = "";
-        try {
-          await selection.openState?.writeQueue;
-          if (ocrPhotoRequest !== selection) return;
-          const expected = ocrDraftReference(selection.openState) || selection.replacedDraft;
-          setOcrStatus("Saving scan draft… Keep this page open.", "info");
-          saved = await changeOcrDraft(draft.presetKey, expected, draft);
-        } catch {
-          warning = "This scan draft could not be saved on this device. Finish the scan before closing the page.";
-        }
-        if (ocrPhotoRequest !== selection) return;
-        if (!saved && selection.replacedDraft) {
-          if (!warning) {
-            if (selection.openState) {
-              selection.openState.stale = true;
-              updateScanSaveStatus(selection.openState);
-              setOcrDraftWarning("The saved scan changed in another tab. The current photo is open only on this page.");
-            }
-            void refreshStoredOcrDraft();
-          }
-          setOcrStatus(warning ? "Cannot save the new photo. Your previous scan was kept."
-            : "The saved draft changed. The new photo was not applied.", "warning");
-          return;
-        }
-        resetOcrCrop(false);
-        ocrPhotoRequest = selection;
-        if (saved) {
-          storedOcrDraft = ocrDraftReference(draft);
-          ocrDraftRead += 1;
-        }
-        const state = showOcrDraft(draft, image, saved);
-        if (!saved) {
-          setOcrDraftWarning(warning || "An unfinished scan already exists for this audit. This new photo is open on this page only.");
-          if (!warning) void refreshStoredOcrDraft();
-        }
-        updateScanSaveStatus(state);
-        setOcrStatus("Zoom or drag the photo so the container number is inside the green box, then scan cropped photo.", "info");
-        setStatus("Fit the number in the green box, then tap Scan Cropped Photo.", "info");
+        const image = await loadImageFromDataUrl(original);
+        useScanImages(selection, [image], ocrCropOrientation);
       } catch (error) {
         if (ocrPhotoRequest !== selection) return;
         setOcrStatus(error?.message || "Photo could not be loaded. Try another photo.", "error");
-        setStatus(selection.replacedDraft ? "Photo could not be loaded. Your previous scan was kept."
+        setStatus(selection.openState || storedOcrDraft ? "Photo could not be loaded. Your previous scan was kept."
           : "OCR photo could not be loaded. Try another photo or type manually.", "error");
-        if (!selection.replacedDraft) input.focus();
       } finally {
         if (ocrPhotoRequest === selection) {
           ocrPhotoRequest = null;
@@ -5191,18 +5374,95 @@
       }
     }
 
+    const openBurstBtn = document.getElementById("openBurstBtn");
+    const burstPanel = document.getElementById("burstPanel");
+    const burstVideo = document.getElementById("burstVideo");
+    const burstHint = document.getElementById("burstHint");
+    const captureBurstBtn = document.getElementById("captureBurstBtn");
+    const rotateBurstBtn = document.getElementById("rotateBurstBtn");
+    const stopBurstBtn = document.getElementById("stopBurstBtn");
+
+    function stopBurst(message = "") {
+      const request = ocrPhotoRequest;
+      if (!request?.controller) return;
+      ocrPhotoRequest = null;
+      request.controller.abort();
+      request.session?.close();
+      burstPanel.hidden = true;
+      openBurstBtn.setAttribute("aria-expanded", "false");
+      updateOcrControls();
+      if (message) setOcrStatus(message, "warning");
+    }
+
+    function setBurstOrientation(request, orientation) {
+      request.orientation = orientation;
+      const vertical = orientation === "vertical";
+      burstVideo.parentElement.classList.toggle("vertical", vertical);
+      rotateBurstBtn.textContent = vertical ? "Horizontal Box" : "Vertical Box";
+    }
+
+    openBurstBtn.addEventListener("click", async () => {
+      if (ocrPhotoRequest || ocrScanRunning || ocrSavingEntry || !canEditAuditRecords()) return;
+      const fallback = "Camera preview unavailable. Use Scan With Camera or Choose Photo to Scan.";
+      if (!window.InventoryBurst || !window.AbortController) return setOcrStatus(fallback, "warning");
+      pendingOcrPicker = null;
+      const request = { controller: new AbortController(), presetKey: activeCloudPresetKey, openState: ocrCropState };
+      ocrPhotoRequest = request;
+      setBurstOrientation(request, ocrCropOrientation);
+      burstPanel.hidden = false;
+      openBurstBtn.setAttribute("aria-expanded", "true");
+      burstHint.textContent = "Opening camera…";
+      captureBurstBtn.disabled = true;
+      rotateBurstBtn.disabled = false;
+      updateOcrControls();
+      burstPanel.scrollIntoView({ block: "nearest" });
+      try {
+        const session = await InventoryBurst.open(burstVideo, request.controller.signal);
+        if (request !== ocrPhotoRequest) return session.close();
+        request.session = session;
+        burstHint.textContent = "Center one number in the green box. Hold still while the camera takes up to three photos.";
+        captureBurstBtn.disabled = false;
+      } catch {
+        if (request === ocrPhotoRequest) stopBurst(fallback);
+      }
+    });
+
+    captureBurstBtn.addEventListener("click", async () => {
+      const request = ocrPhotoRequest;
+      if (!request?.session || captureBurstBtn.disabled) return;
+      captureBurstBtn.disabled = rotateBurstBtn.disabled = true;
+      burstHint.textContent = "Hold still…";
+      try {
+        const urls = await request.session.capture(request.controller.signal);
+        request.session.close();
+        if (request !== ocrPhotoRequest) return;
+        const images = await Promise.all(urls.map(url => loadImageFromDataUrl(url)));
+        useScanImages(request, images, request.orientation);
+      } catch {
+        if (request === ocrPhotoRequest) stopBurst("Could not get distinct frames. Hold still and try again or choose a single photo.");
+      } finally {
+        if (request === ocrPhotoRequest) stopBurst();
+      }
+    });
+
+    rotateBurstBtn.addEventListener("click", () => {
+      if (ocrPhotoRequest?.controller) setBurstOrientation(ocrPhotoRequest,
+        ocrPhotoRequest.orientation === "vertical" ? "horizontal" : "vertical");
+    });
+    stopBurstBtn.addEventListener("click", () => stopBurst("Camera stopped. Nothing saved."));
+    window.addEventListener("pagehide", () => stopBurst());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopBurst(); });
+    containerEntryDetails.addEventListener("toggle", () => { if (!containerEntryDetails.open) stopBurst(); });
+
     function showOcrDraft(draft, image, stored = false) {
       const state = {
         presetKey: draft.presetKey,
         id: draft.id,
-        writer: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
         revision: draft.revision ?? 0,
         dataUrl: draft.dataUrl,
         image,
         stored,
-        stale: false,
-        writeQueue: Promise.resolve(),
-        queuedSettings: ocrDraftSettings(draft),
+        draftPending: false,
         zoom: Math.max(1, Math.min(6, Number(draft.zoom) || 1)),
         offsetX: Number(draft.offsetX) || 0,
         offsetY: Number(draft.offsetY) || 0
@@ -5241,7 +5501,7 @@
         const image = await loadImageFromDataUrl(draft.dataUrl);
         if (ocrPhotoRequest !== target) return;
         const restored = showOcrDraft(draft, image, true);
-        if (!restored.draftPending) updateScanSaveStatus(restored);
+        updateScanSaveStatus(restored);
         setOcrStatus("Unfinished scan resumed. Verify the photo before saving.", "info");
       } catch (error) {
         if (ocrPhotoRequest !== target) return;
@@ -5257,7 +5517,6 @@
 
     async function removeOcrDraft(target) {
       if (!target?.id) return true;
-      try { await target.writeQueue; } catch {}
       if (target.stored === false) return true;
       return changeOcrDraft(target.presetKey, ocrDraftReference(target), null);
     }
@@ -5351,6 +5610,7 @@
     function offerManualScanReview() {
       if (!ocrCropState || ocrCropState.presetKey !== activeCloudPresetKey || editLocked) return;
       resetOcrReview();
+      showScanEvidence({});
       showOcrReview("", "Automatic reading failed. Check the photo, type all six characters below, then tap Confirm & Save.", "warning");
       setStatus("Check the photo and enter the number manually. No entry has been saved.", "warning");
     }
@@ -5872,10 +6132,7 @@
       const draft = draftSnapshots.get(entryFormStateStorageKey(activeCloudPresetKey));
       const savedDraftId = !keepManualDraft && (draftCode || notes) && draft?.value === currentEntryForm()
         ? entryDraftId(draft.raw) : "";
-      const savedScan = scannedCode && ocrCropState?.stored && !ocrCropState.stale ? {
-        ...ocrDraftReference(ocrCropState),
-        pendingWriter: ocrCropState.draftPending ? ocrCropState.writer : null
-      } : null;
+      const savedScan = scannedCode && ocrCropState?.stored ? ocrDraftReference(ocrCropState) : null;
       const saveOk = await saveEntries(activeCloudPresetKey, { newEntry: true, savedDraftId, savedScan });
       if (!saveOk) {
         restoreAuditState(snapshot);
@@ -8230,7 +8487,7 @@
       if (markedUnits) notes.push("Kept " + markedUnits + " marked " + (markedUnits === 1 ? "unit" : "units") + " without the trailing *. The original rows are preserved.");
       if (ignored) warnings.push(ignored + " sheet(s) without a unique unit column will be skipped.");
       if (duplicates) warnings.push(duplicates + " repeated row(s) will be counted once.");
-      const unusual = items.filter(item => !isOcrContainerCode(item.code));
+      const unusual = items.filter(item => !IMPORT_AND_MANUAL_CODE.test(normalizeCode(item.code)));
       if (unusual.length) warnings.push("Check " + unusual.length + " unusual number(s) including " + unusual.slice(0, 3).map(item => item.code).join(", ") + ".");
       const unknownSizes = items.filter(item => !CONTAINER_SIZES.includes(item.type));
       if (unknownSizes.length) warnings.push("No size comparison for " + unknownSizes.length + " missing or unrecognized size(s).");
@@ -8259,7 +8516,7 @@
         size.prepend(new Option("Choose the size column", ""));
         size.value = "";
       }
-      hasHeader.checked = Boolean(detected) || !rows[first].some(cell => isOcrContainerCode(siteLinkUnit(cell).code));
+      hasHeader.checked = Boolean(detected) || !rows[first].some(cell => IMPORT_AND_MANUAL_CODE.test(normalizeCode(siteLinkUnit(cell).code)));
       panel.hidden = false;
       (detected ? size : unit).focus();
       return new Promise(resolve => {
@@ -9310,8 +9567,11 @@
         setCloudStatus("Finish the pending edit, deletion or recovery before saving to the cloud.", "warning", true);
         return;
       }
-      if (hasLocalEntryDraft() && !confirm("An unfinished entry or scan will stay on this device. Send only the saved entries to the cloud?")) {
-        setCloudStatus("Cloud save canceled. Your draft is still on this device.", "info", true);
+      if (hasLocalEntryDraft() && !confirm(ocrCropState
+          ? "Your open scan is unconfirmed. Keep this page open. Send only the saved entries to the cloud?"
+          : "An unfinished entry or scan will stay on this device. Send only the saved entries to the cloud?")) {
+        setCloudStatus(ocrCropState ? "Cloud save canceled. Keep this page open to finish the scan."
+          : "Cloud save canceled. Your draft is still on this device.", "info", true);
         return;
       }
 
@@ -9385,7 +9645,8 @@
           return;
         }
         const localDraft = hasLocalEntryDraft();
-        const draftNote = localDraft ? " The unfinished entry or scan is only on this device." : "";
+        const draftNote = ocrCropState ? " The open scan was excluded. Keep this page open until you confirm."
+          : localDraft ? " The unfinished entry or scan is only on this device." : "";
         setCloudStatus(
           "Cloud save complete. " + payload.occupiedMaster.codes.length + " expected • " +
           payload.entries.length + " active." + (payload.editLocked ? " Editing is locked." : "") + draftNote,
@@ -11350,6 +11611,10 @@
     addBtn.addEventListener("click", () => addEntry());
     toggleContainerKeyboardBtn.addEventListener("click", toggleContainerKeyboard);
     scanContainerOcrBtn.addEventListener("click", () => chooseOcrPhoto(ocrPhotoInput));
+    retryScanBtn.addEventListener("click", () => {
+      if (ocrCropState?.frames?.length > 1) openBurstBtn.click();
+      else chooseOcrPhoto(ocrCropState?.fromLibrary ? ocrLibraryInput : ocrPhotoInput);
+    });
     chooseContainerOcrPhotoBtn.addEventListener("click", () => chooseOcrPhoto(ocrLibraryInput));
     [ocrPhotoInput, ocrLibraryInput].forEach(picker => {
       picker.addEventListener("change", () => openOcrCropFromPhoto(picker));
@@ -11360,7 +11625,13 @@
     const ocrZoomStep = 1.22;
     ocrZoomOutBtn.addEventListener("click", () => zoomOcrCrop(1 / ocrZoomStep));
     ocrZoomInBtn.addEventListener("click", () => zoomOcrCrop(ocrZoomStep));
-    ocrScanCropBtn.addEventListener("click", () => scanContainerNumberFromImageData(ocrCropDataUrl()));
+    ocrScanCropBtn.addEventListener("click", () => {
+      if (ocrReviewInput.value && !confirm("Scan again and replace the unfinished number?")) return;
+      const crop = ocrCropDataUrl();
+      if (!crop) return offerManualScanReview();
+      const others = (ocrCropState.frames || []).slice(1).map(image => ocrCropDataUrl(false, image));
+      void scanContainerNumberFromImageData(crop, others);
+    });
     ocrReviewInput.addEventListener("input", updateOcrReviewButton);
     ocrResumeDraftBtn.addEventListener("click", resumeOcrDraft);
     ocrDiscardDraftBtn.addEventListener("click", () => {
@@ -11378,6 +11649,7 @@
         return;
       }
       const target = ocrCropState;
+      const features = !learnScanLabel.hidden && learnScan.checked ? scanRead?.features : null;
       ocrSavingEntry = true;
       updateOcrControls();
       try {
@@ -11385,6 +11657,7 @@
           if (ocrCropState === target) setOcrStatus(statusBox.textContent, "warning");
           return;
         }
+        const learning = learnConfirmedGlyphs(target.presetKey, features, code);
         if (ocrCropState !== target) {
           await removeOcrDraft(target);
           return;
@@ -11392,7 +11665,7 @@
         const discrepancy = statusBox.classList.contains("warning");
         const result = discrepancy ? statusBox.textContent : "Verified and saved " + code + " on this device.";
         const keptDraft = input.value ? " Your manual draft is still in the entry form." : "";
-        await closeOcrDraft(target, result + keptDraft, discrepancy ? "warning" : "success", true);
+        await closeOcrDraft(target, result + keptDraft + learning, discrepancy ? "warning" : "success", true);
       } catch {
         if (ocrCropState === target) setOcrStatus("The verified number could not be saved. You can retry this scan.", "error");
         return;
@@ -11411,8 +11684,14 @@
     });
     ocrCancelCropBtn.addEventListener("click", () => {
       if (ocrSavingEntry) return;
-      if (ocrCropState && !confirm("Cancel this scan and discard its photo and unfinished number? Choose Cancel to keep working on it.")) return;
-      void closeOcrDraft(ocrCropState, "Scan canceled. Take another photo or type the number.", "warning");
+      if (ocrCropState && !confirm(ocrCropState.stored ? "Close this review and leave the original draft unchanged?" :
+        "Cancel this scan and discard its photo and unfinished number? Choose Cancel to keep working on it.")) return;
+      if (ocrCropState?.stored) {
+        resetOcrCrop();
+        setOcrStatus("Review closed. Your original saved draft is still available.", "info");
+      } else {
+        void closeOcrDraft(ocrCropState, "Scan canceled. Take another photo or type the number.", "warning");
+      }
       if (!matchMedia("(pointer: coarse)").matches) input.focus();
     });
     ocrCropCanvas.addEventListener("pointerdown", event => {
@@ -11430,7 +11709,6 @@
     function finishOcrCropDrag() {
       if (!ocrCropDragPoint) return;
       ocrCropDragPoint = null;
-      void saveOcrDraftChanges();
     }
     ocrCropCanvas.addEventListener("pointerup", finishOcrCropDrag);
     ocrCropCanvas.addEventListener("pointercancel", finishOcrCropDrag);
@@ -11440,10 +11718,6 @@
       if (!offset || !ocrCropState || editLocked || ocrScanRunning || ocrSavingEntry || ocrPhotoRequest) return;
       event.preventDefault();
       dragOcrCrop(...offset);
-      void saveOcrDraftChanges();
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") void saveOcrDraftChanges();
     });
     window.addEventListener("resize", renderOcrCropPreview);
     window.addEventListener("resize", keepKeyboardInView);
@@ -11733,7 +12007,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v129 · " + label;
+      offlineBadge.textContent = "v131 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
@@ -11933,7 +12207,10 @@ before injecting scanner scripts; keeping them here prevents duplicate scanners.
 <script src="./ocr-hard-rules.js"></script>
 <script src="./ocr-compact-variations.js"></script>
 -->
-<script src="./ocr-priority-patch.js?v=85"></script>
-<script src="./ocr-hard-rules.js?v=75"></script>
+<script src="./vendor/inventory-label-link.js?v=131"></script>
+<script src="./vendor/inventory-glyphs.js?v=131"></script>
+<script src="./vendor/inventory-burst.js?v=131"></script>
+<script src="./ocr-priority-patch.js?v=131"></script>
+<script src="./ocr-hard-rules.js?v=131"></script>
 </body>
 </html>

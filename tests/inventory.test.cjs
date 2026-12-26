@@ -589,13 +589,274 @@ test("unlocking on a phone returns to scanning with the original entries and no 
   assert.deepEqual(cloud.calls, []);
 });
 
+// Earlier releases automatically stored scan drafts. Seed one explicitly so upgrade
+// and cleanup tests exercise that format without asking the new camera to write it.
+async function seedLegacyCameraDraft(page, reviewCode = null) {
+  return page.evaluate(async code => {
+    const draft = {
+      presetKey: activeCloudPresetKey, id: "v130-fixture", revision: 1, writer: "v130",
+      dataUrl: ocrCropState?.dataUrl || document.createElement("canvas").toDataURL(),
+      orientation: "horizontal", zoom: 1, offsetX: 0, offsetY: 0, reviewCode: code
+    };
+    if (!await changeOcrDraft(activeCloudPresetKey, null, draft)) throw new Error("Legacy scan fixture already exists");
+    await refreshStoredOcrDraft();
+    return draft;
+  }, reviewCode);
+}
+
+async function assertNoScanDraft(page) {
+  assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
+  assert.equal(await page.evaluate(() => storedOcrDraft), null);
+}
+
+test("real camera reader checks generated labels without prefilling, guessing or saving", async t => {
+  const { page, id, click, cloud, codes } = await setup(t, {
+    viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true
+  });
+  // WebKit also routes the scanner's locally generated worker and image URLs.
+  await page.route(/^blob:/, route => route.continue());
+  await click("entryModeBtn");
+  const samples = [
+    ...["B12345", "C67890", "D12345", "812345", "712345", "345678", "TR1234", "ZM1234"].map(code => ({ code })),
+    { code: "12345" }, { code: "D123456" }, { code: "D12O45" }, { code: "D12I45" },
+    { code: "D56789", ink: "#999", background: "#b9b9b9" },
+    { code: "D12347", ink: "white", background: "#111827" },
+    { code: "D12345", stack: true }, { code: "12345", stack: true },
+    { code: "D78923", rotate: true }, { code: "D54321", size: 70 },
+    { code: "12345", size: 148 }, { code: "34567", stack: true, size: 158 },
+    { code: "D12345", stack: true, size: 145 }
+  ];
+  for (const font of ["Arial", "Courier New", "Times New Roman"]) {
+    for (const code of ["B88306", "D38508", "712301", "345612", "C01711", "810362", "PS1204",
+      "TR0081", "ZM7187", "D1234", "D001711"]) {
+      samples.push({ code, font, tilted: true, ink: "#303333", background: "#c6c7c8" });
+    }
+  }
+
+  const supported = /^[BCD378]\d{5}$/;
+  const eligible = samples.filter(({code}) => supported.test(code)).length;
+  let correct = 0;
+  for (const sample of samples) {
+    const image = await page.evaluate(({ code, stack, rotate, tilted, font = "Arial", size = 118,
+      ink = "black", background = "white" }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = stack || rotate ? 480 : 960;
+      canvas.height = stack || rotate ? 960 : 480;
+      const g = canvas.getContext("2d");
+      g.fillStyle = background;
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.translate(canvas.width / 2, canvas.height / 2);
+      g.font = "bold " + size + "px " + font;
+      g.textAlign = "center";
+      g.fillStyle = ink;
+      if (rotate) g.rotate(Math.PI / 2);
+      if (tilted) { g.rotate(-0.055); g.filter = "blur(1.8px)"; }
+      if (stack) {
+        [...code].forEach((ch, i) => g.fillText(ch, 0, (i - (code.length - 1) / 2) * 127 + size * 0.356));
+      } else g.fillText(code, 0, size * 0.356);
+      return canvas.toDataURL().split(",")[1];
+    }, sample);
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), click("scanContainerOcrBtn")]);
+    await picker.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+    await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest && ocrReviewPanel.hidden);
+    const orientation = sample.stack || sample.rotate ? "vertical" : "horizontal";
+    await page.locator('[data-ocr-orientation="' + orientation + '"]').click();
+    await click("ocrScanCropBtn");
+    await page.waitForFunction(() => !ocrScanRunning && !ocrReviewPanel.hidden && !ocrCropState.draftPending,
+      null, { timeout: 60000 });
+    assert.equal(await id("ocrReviewInput").inputValue(), "");
+    assert.ok(await id("ocrUseVerifiedBtn").isDisabled());
+    if (await id("scanSuggestion").isVisible()) {
+      assert.match(sample.code, supported, "No guesses for partial, overlong or unsupported labels");
+      assert.equal(await id("scanSuggestion").textContent(), "Use " + sample.code, JSON.stringify(sample));
+      correct++;
+    }
+  }
+  t.diagnostic(correct + " correct suggestions for " + eligible + " supported labels, " +
+    (eligible - correct) + " withheld. All " + (samples.length - eligible) + " unsupported labels withheld.");
+  assert.ok(correct >= 10, "The real scanner should read the straightforward labels");
+  await assertNoScanDraft(page);
+  assert.deepEqual(await codes(), []);
+  assert.deepEqual(cloud.calls, []);
+});
+
+async function openSyntheticLabel(device) {
+  const { page, click } = device;
+  await click("entryModeBtn");
+  const photo = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 960;
+    canvas.height = 480;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 960, 480);
+    ctx.fillStyle = "white";
+    ctx.fillRect(70, 126, 820, 228);
+    ctx.fillStyle = "black";
+    ctx.font = "bold 118px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("D12345", 480, 282);
+    return canvas.toDataURL().split(",")[1];
+  });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("scanContainerOcrBtn")]);
+  await chooser.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(photo, "base64") });
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
+  await assertNoScanDraft(page);
+  await page.evaluate(() => {
+    window.testReads = [];
+    window.Tesseract.createWorker = async () => ({
+      setParameters: async () => {},
+      recognize: async () => ({ data: { text: testReads.shift() || "", confidence: 92 } })
+    });
+  });
+}
+
+test("camera reads reject guesses and never swap an off-list label for a similar SiteLink number", async t => {
+  const device = await setup(t, { isMobile: true, hasTouch: true });
+  const { page, id, click, codes, cloud } = device;
+  await id("occupiedFileInput").setInputFiles({
+    name: "expected.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12346,16\n")
+  });
+  await page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await openSyntheticLabel(device);
+  async function scan(...reads) {
+    await page.evaluate(values => { window.testReads = values; }, reads);
+    await click("ocrScanCropBtn");
+    await page.waitForFunction(() => !ocrScanRunning && !ocrReviewPanel.hidden && !ocrCropState.draftPending);
+    assert.equal(await id("ocrReviewInput").inputValue(), "");
+    assert.ok(await id("ocrUseVerifiedBtn").isDisabled());
+    assert.deepEqual(await codes(), []);
+  }
+  await page.locator('[data-ocr-orientation="vertical"]').click();
+  await scan("12345", "12345");
+  assert.ok(await id("scanSuggestion").isHidden());
+  await page.locator('[data-ocr-orientation="horizontal"]').click();
+  for (const raw of ["D123456", "D?12345", "000008", "000012", "000016", "D12345 B12345",
+    "TR1234", "ZM1234", "PS1204", "A12345", "D1234B", "112345", "912345"]) {
+    await scan(raw, raw);
+    assert.ok(await id("scanSuggestion").isHidden(), raw);
+  }
+  await scan("812345", "B12345", "812345");
+  assert.ok(await id("scanSuggestion").isHidden());
+  await scan("D12345");
+  assert.ok(await id("scanSuggestion").isHidden());
+  await scan("D12345", "D12345");
+  assert.equal(await id("scanSuggestion").innerText().then(text => text.toUpperCase()), "USE D12345");
+  assert.ok(await id("pcReadBtn").isHidden());
+  await click("scanSuggestion");
+  assert.equal(await id("ocrReviewInput").inputValue(), "D12345");
+  await assertNoScanDraft(page);
+  assert.match(await id("ocrReviewHint").textContent(), /missing from the list/i);
+  assert.deepEqual(await codes(), []);
+  await click("ocrUseVerifiedBtn");
+  await page.waitForFunction(() => !ocrSavingEntry);
+  assert.deepEqual(await codes(), ["D12345"]);
+  assert.deepEqual(await page.evaluate(() => occupiedComparison().extraFound), ["D12345"]);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("camera PC checks are opt-in, crop only, and ignore mismatched, cancelled and late replies", async t => {
+  const device = await setup(t, { isMobile: true, hasTouch: true });
+  const { page, id, click, codes, cloud } = device;
+  await openSyntheticLabel(device);
+  await page.evaluate(() => {
+    window.sent = [];
+    InventoryLabelLink.connect = async ({ onMessage }) => ({
+      close() {},
+      async send(message) {
+        sent.push(message);
+        if (message.type === "ping") return onMessage({ type: "ready", id: message.id });
+        window.respond = code => onMessage({ type: "result", id: message.id, code });
+        onMessage({ type: "result", id: "wrong", code: "D54321" });
+      }
+    });
+    window.testReads = ["D12345", "D12345"];
+  });
+  await click("ocrScanCropBtn");
+  await page.waitForFunction(() => !ocrScanRunning && !scanSuggestion.hidden);
+  await device.expand("pcLink");
+  await id("pcPairCode").fill("1234");
+  await click("pcPairBtn");
+  assert.deepEqual(await page.evaluate(() => sent), []);
+  await id("pcPairCode").fill("ABCD-EFGH-1234-5678-JKMN-9012");
+  await click("pcPairBtn");
+  await page.waitForFunction(() => pairedPc && !pcRequest);
+  assert.deepEqual(await page.evaluate(() => sent.map(m => m.type)), ["ping"]);
+  async function request(n) {
+    await click("pcReadBtn");
+    await page.waitForFunction(expected => sent.filter(m => m.type === "read").length === expected, n);
+  }
+  await request(1);
+  assert.ok(await id("scanSuggestion").isDisabled(), "Wait for the second read or explicitly stop it");
+  const sent = await page.evaluate(async () => {
+    const msg = window.sent.at(-1);
+    const image = await loadImageFromDataUrl("data:image/jpeg;base64," + msg.jpeg);
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    let privateRedBorder = false;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > pixels[i + 1] + 75) privateRedBorder = true;
+    return { keys: Object.keys(msg).sort(), privateRedBorder, bytes: atob(msg.jpeg).length };
+  });
+  assert.deepEqual(sent.keys, ["id", "jpeg", "orientation", "type"]);
+  assert.ok(!sent.privateRedBorder && sent.bytes <= 120 * 1024);
+  await click("pcReadBtn"); // stop
+  await page.evaluate(() => respond("B54321"));
+  assert.ok(await id("scanSuggestion").isVisible());
+  await request(2);
+  await id("ocrReviewInput").fill("D32123");
+  await page.evaluate(() => respond("D12345"));
+  assert.equal(await id("ocrReviewInput").inputValue(), "D32123");
+  await id("ocrReviewInput").fill("");
+  await request(3);
+  await page.evaluate(() => respond("D12346"));
+  await page.waitForFunction(() => !pcRequest);
+  assert.match(await id("scanEvidence").textContent(), /disagree/i);
+  assert.equal(await id("ocrReviewInput").inputValue(), "");
+  assert.ok(await id("ocrUseVerifiedBtn").isDisabled());
+  assert.ok(await id("scanSuggestion").isHidden());
+  await click("ocrZoomInBtn");
+  assert.ok(await id("ocrReviewPanel").isHidden());
+  await click("pcPairBtn");
+  assert.equal(await id("pcPairCode").inputValue(), "");
+  assert.deepEqual(await codes(), []);
+  assert.deepEqual(cloud.calls, []);
+});
+
+test("camera corrections require a B, C, D, 3, 7 or 8 prefix plus five digits and explicit confirmation", async t => {
+  const device = await setup(t, { isMobile: true, hasTouch: true });
+  const { page, id, click, codes, cloud } = device;
+  await openSyntheticLabel(device);
+  await page.evaluate(() => showOcrReview("", "Verify before saving", "warning"));
+  for (const code of ["D1234", "D123456", "D12B45", "123456", "000008", "000012", "000016", "TR1234", "ZM1234", "PS1204"]) {
+    await id("ocrReviewInput").fill(code);
+    assert.ok(await id("ocrUseVerifiedBtn").isDisabled(), code);
+  }
+  for (const code of ["B12345", "C12345", "D12345", "312345", "712345", "812345"]) {
+    await id("ocrReviewInput").fill(code);
+    assert.equal(await id("ocrReviewInput").inputValue(), code);
+    assert.ok(await id("ocrUseVerifiedBtn").isEnabled(), code);
+    await assertNoScanDraft(page);
+  }
+  assert.deepEqual(await codes(), []);
+  assert.equal(await id("containerInput").inputValue(), "");
+  await click("ocrCancelCropBtn");
+  await assertNoScanDraft(page);
+  assert.deepEqual(await codes(), []);
+  assert.deepEqual(cloud.calls, []);
+});
+
 async function reviewCameraCode({ page, click }, code, beforeSave) {
   const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("chooseContainerOcrPhotoBtn")]);
   await chooser.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
-  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
   await page.evaluate(value => showOcrReview(value, "Check the number.", "warning"), code);
   await page.waitForFunction(() => !ocrCropState.draftPending);
+  await assertNoScanDraft(page);
   if (beforeSave) await beforeSave();
   await click("ocrUseVerifiedBtn");
   await page.waitForFunction(() => !ocrSavingEntry);
@@ -611,7 +872,14 @@ test("camera confirmation preserves inventory warnings, manual drafts and focus 
   await click("entryModeBtn");
   await id("containerSize").selectOption("12 ft");
   await id("containerInput").fill("D11111");
-  await page.context().setOffline(true);
+  // Windows WebKit's offline switch also prevents local FileReader operations.
+  // The route handler above blocks external traffic in either mode.
+  if (engine === webkit && process.platform === "win32") {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { value: false });
+      window.dispatchEvent(new Event("offline"));
+    });
+  } else await page.context().setOffline(true);
   for (const [code, reason] of [["D12345", /expected 16 ft.*12 ft/i], ["D12346", /Found — Not on List/i]]) {
     await reviewCameraCode(device, code, async () => {
       const hint = id("ocrReviewHint");
@@ -642,6 +910,38 @@ test("camera success returns to scanning while a blocked duplicate stays open fo
   assert.ok(await id("ocrReviewPanel").isVisible());
   assert.equal(await id("ocrReviewInput").inputValue(), "D34567");
   assert.deepEqual(await codes(), ["D34567"]);
+});
+
+test("camera review keeps a failed confirmation available for retry without duplicating entries", async t => {
+  const device = await setup(t, { isMobile: true, hasTouch: true });
+  const { page, id, add, click, codes, cloud } = device;
+  await add("D34567");
+  await reviewCameraCode(device, "D34568", async () => {
+    await id("ocrReviewInput").fill("D34569");
+    await id("ocrReviewInput").press("Enter");
+    assert.deepEqual(await codes(), ["D34567"]);
+    await assertNoScanDraft(page);
+    await page.evaluate(() => {
+      const write = inventoryStorage.writeAudit;
+      inventoryStorage.writeAudit = async () => {
+        inventoryStorage.writeAudit = write;
+        window.cameraWriteFailed = true;
+        throw new Error("Out of storage");
+      };
+    });
+  });
+  assert.ok(await page.evaluate(() => window.cameraWriteFailed));
+  assert.deepEqual(await codes(), ["D34567"]);
+  await assertNoScanDraft(page);
+  assert.ok(await id("ocrCropPanel").isVisible());
+  assert.equal(await id("ocrReviewInput").inputValue(), "D34569");
+  assert.ok(await id("ocrUseVerifiedBtn").isEnabled());
+  await click("ocrUseVerifiedBtn");
+  await page.waitForFunction(() => !ocrSavingEntry && !ocrCropState);
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady && !document.getElementById("inventoryApp").inert);
+  assert.deepEqual(await codes(), ["D34567", "D34569"]);
+  assert.deepEqual(cloud.calls, []);
 });
 
 test("clearing a completed audit starts a fresh handoff while keeping the SiteLink list", async t => {
@@ -1495,7 +1795,7 @@ test("Big Entry shows independent device and upload limits with a working backup
   assert.deepEqual(cloud.calls, []);
 });
 
-test("Big Entry scan replacement preserves the reviewed photo on cancellation, bad input or a storage conflict", async t => {
+test("Big Entry replaces an in-memory scan only after approval and a usable photo, preserving older drafts", async t => {
   const { page, id, click, cloud, codes } = await setup(t, { isMobile: true, hasTouch: true });
   await click("entryModeBtn");
   const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
@@ -1506,7 +1806,8 @@ test("Big Entry scan replacement preserves the reviewed photo on cancellation, b
   }
   await choose();
   await page.evaluate(() => showOcrReview("D12345", "Check the number.", "warning"));
-  await page.waitForFunction(() => ocrCropState.stored && !ocrCropState.draftPending);
+  assert.equal(await page.evaluate(() => ocrCropState.stored), false);
+  await assertNoScanDraft(page);
   const original = await page.evaluate(() => ocrCropState.id);
   async function checkReview() {
     assert.equal(await page.evaluate(() => ocrCropState?.id), original);
@@ -1516,54 +1817,54 @@ test("Big Entry scan replacement preserves the reviewed photo on cancellation, b
   }
   cloud.cancel = true;
   await choose();
-  assert.match(cloud.lastConfirmation, /replace the unfinished scan/i);
+  assert.match(cloud.lastConfirmation, /replace the open scan/i);
   await checkReview();
   cloud.cancel = false;
+  cloud.lastConfirmation = "";
   await choose(Buffer.from("not an image"));
+  assert.equal(cloud.lastConfirmation, "", "Only a usable photo may trigger the replacement prompt");
   await checkReview();
   assert.match(await id("status").textContent(), /previous scan was kept/i);
-  await page.evaluate(() => {
-    window.originalDraftWriter = changeOcrDraft;
-    changeOcrDraft = async () => { throw new Error("No storage space"); };
-  });
-  await choose();
-  await checkReview();
-  assert.match(await id("ocrStatus").textContent(), /previous scan was kept/i);
-  await page.evaluate(async () => {
-    changeOcrDraft = window.originalDraftWriter;
-    const draft = await readOcrDraft(activeCloudPresetKey);
-    await changeOcrDraft(activeCloudPresetKey, ocrDraftReference(draft), { ...draft, revision: draft.revision + 1, reviewCode: "D54321" });
-  });
-  await choose();
-  await checkReview();
-  assert.equal(await page.evaluate(async () => (await readOcrDraft(activeCloudPresetKey)).reviewCode), "D54321");
   await click("entryModeBtn");
   await id("cloudPreset").selectOption("tampa_vacant");
   assert.equal(await id("cloudPreset").inputValue(), "tampa");
   assert.match(await id("workNotice").textContent(), /before switching audits/i);
   await checkReview();
   await click("entryModeBtn");
-  await click("chooseContainerOcrPhotoBtn");
-  assert.match(await id("ocrStatus").textContent(), /finish it or tap cancel scan/i);
-  await checkReview();
-
+  cloud.lastConfirmation = "";
+  await choose();
+  assert.match(cloud.lastConfirmation, /replace the open scan/i);
+  assert.notEqual(await page.evaluate(() => ocrCropState?.id), original);
+  assert.ok(await id("ocrReviewInput").isHidden());
+  await assertNoScanDraft(page);
   await click("ocrCancelCropBtn");
+  await id("ocrCropPanel").waitFor({ state: "hidden" });
+  await assertNoScanDraft(page);
+
+  const legacy = await seedLegacyCameraDraft(page, "D54321");
   await id("ocrResumeDraftBtn").waitFor();
   await click("ocrResumeDraftBtn");
   await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
   assert.equal(await id("ocrReviewInput").inputValue(), "D54321");
+  await id("ocrReviewInput").fill("D54322");
+  assert.deepEqual(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), legacy);
+  await page.evaluate(() => {
+    window.scanWrites = 0;
+    changeOcrDraft = async () => { window.scanWrites++; throw new Error("No storage space"); };
+  });
   await choose();
-  assert.notEqual(await page.evaluate(() => ocrCropState?.id), original);
+  assert.notEqual(await page.evaluate(() => ocrCropState?.id), legacy.id);
   assert.ok(await id("ocrReviewInput").isHidden());
-  assert.ok(await page.evaluate(() => ocrCropState.stored));
-  await click("ocrCancelCropBtn");
-  await page.waitForFunction(async () => !storedOcrDraft && !await readOcrDraft(activeCloudPresetKey));
-  await page.evaluate(() => { changeOcrDraft = async () => { throw new Error("No storage space"); }; });
-  await choose();
   assert.equal(await page.evaluate(() => ocrCropState.stored), false);
-  await click("chooseContainerOcrPhotoBtn");
-  assert.match(await id("ocrStatus").textContent(), /finish it or tap cancel scan/i);
-  assert.ok(await id("ocrCropPanel").isVisible());
+  await click("ocrCancelCropBtn");
+  await id("ocrResumeDraftBtn").waitFor();
+  assert.equal(await page.evaluate(() => window.scanWrites), 0);
+  assert.deepEqual(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), legacy);
+  await click("ocrResumeDraftBtn");
+  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  assert.equal(await id("ocrReviewInput").inputValue(), "D54321");
+  assert.deepEqual(await codes(), []);
+  assert.deepEqual(cloud.calls, []);
 });
 
 test("long typed, pasted and keypad numbers never save a six-character prefix, including after reopening", async t => {
@@ -1687,7 +1988,9 @@ test("Big Entry keeps the photo for manual review if the OCR worker fails withou
   });
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), click("chooseContainerOcrPhotoBtn")]);
   await chooser.setFiles({ name: "scan.png", mimeType: "image/png", buffer: Buffer.from(photo, "base64") });
-  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
+  await assertNoScanDraft(page);
+  await seedLegacyCameraDraft(page);
   await page.reload();
   // The scan database may finish opening before the main audit and its saved view.
   await page.waitForFunction(() => auditStorageReady && !document.getElementById("inventoryApp").inert);
@@ -4718,37 +5021,39 @@ test("phone photo buttons target the last and edited entries and canceling delet
   assert.deepEqual(cloud.calls, []);
 });
 
-for (const interruption of ["before correction write", "after correction write", "another tab's later edit"]) {
-  test("camera confirmation survives interrupted cleanup " + interruption, async t => {
+for (const interruption of ["stalled delete", "failed delete", "another tab's later edit"]) {
+  test("camera confirmation survives interrupted legacy cleanup " + interruption, async t => {
     const device = await setup(t, { isMobile: true, hasTouch: true });
     const { page, id, click, codes, cloud } = device;
     await click("entryModeBtn");
-    await supplyCameraPhoto(device, "scanContainerOcrBtn", "ocrPhotoInput");
+    const legacy = await seedLegacyCameraDraft(page, "D50004");
+    await click("ocrResumeDraftBtn");
     await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
-    await page.evaluate(() => showOcrReview("D50004", "Check the number.", "warning"));
-    await page.waitForFunction(() => !ocrCropState.draftPending);
-    await page.evaluate(() => {
+    assert.equal(await id("ocrReviewInput").inputValue(), "D50004");
+    await page.evaluate(({ legacy, interruption }) => {
       const write = changeOcrDraft;
-      // Stall the last correction and subsequent photo cleanup independently
-      // of the transaction that saves the actual entry.
-      changeOcrDraft = (key, expected, replacement) => new Promise(resolve => {
-        if (!replacement) return;
-        window.finishCorrection = async anotherTab => {
-          const next = anotherTab ? { ...replacement, writer: "other-tab", reviewCode: "D50005" } : replacement;
-          const ok = await write(key, expected, next);
-          resolve(!anotherTab && ok);
-          return ok;
-        };
-      });
-    });
+      window.scanWrites = 0;
+      changeOcrDraft = async (key, expected, replacement) => {
+        window.scanWrites++;
+        if (replacement) throw new Error("A correction must never be persisted");
+        window.cleanupStarted = true;
+        if (interruption === "stalled delete") return new Promise(() => {});
+        if (interruption === "failed delete") throw new Error("Storage unavailable");
+        // Simulate another tab writing its own revision just before cleanup.
+        const next = { ...legacy, revision: legacy.revision + 1, writer: "other-tab", reviewCode: "D50005" };
+        window.otherTabSaved = await write(key, expected, next);
+        return write(key, expected, null);
+      };
+    }, { legacy, interruption });
     await id("ocrReviewInput").fill("D50003");
-    await page.waitForFunction(() => ocrCropState.draftPending && !!window.finishCorrection);
+    assert.equal(await page.evaluate(() => window.scanWrites), 0);
+    assert.deepEqual(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), legacy);
     await click("ocrUseVerifiedBtn");
-    await page.waitForFunction(() => !auditWritePending && entries.length === 1);
+    await page.waitForFunction(() => !auditWritePending && entries.length === 1 && window.cleanupStarted);
     const other = interruption === "another tab's later edit";
-    if (interruption !== "before correction write") {
-      assert.ok(await page.evaluate(other => window.finishCorrection(other), other));
-    }
+    if (interruption !== "stalled delete") await page.waitForFunction(() => !ocrSavingEntry);
+    if (other) assert.ok(await page.evaluate(() => window.otherTabSaved));
+    assert.equal(await page.evaluate(() => window.scanWrites), 1);
     await page.reload();
     await page.locator("#inventoryApp:not([inert])").waitFor();
     assert.deepEqual(await codes(), ["D50003"]);
@@ -4765,12 +5070,12 @@ for (const interruption of ["before correction write", "after correction write",
   });
 }
 
-test("Big Entry keeps a corrected scan across an unmoved crop and reopening, then invalidates it on movement", async t => {
+test("Big Entry keeps corrections only until the crop moves or the page closes", async t => {
   const device = await setup(t, { isMobile: true, hasTouch: true });
   const { page, id, click, codes } = device;
   await click("entryModeBtn");
   await supplyCameraPhoto(device, "scanContainerOcrBtn", "ocrPhotoInput");
-  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
   const canvas = id("ocrCropCanvas");
   await page.evaluate(() => showOcrReview("D12345", "Verify before saving", "warning"));
   await id("ocrReviewInput").fill("D12347");
@@ -4786,12 +5091,7 @@ test("Big Entry keeps a corrected scan across an unmoved crop and reopening, the
   await page.mouse.up();
   await page.waitForFunction(() => !ocrCropState.draftPending);
   assert.equal(await id("ocrReviewInput").inputValue(), "D12347");
-  await page.reload();
-  await page.waitForFunction(() => auditStorageReady && storedOcrDraft && ocrCropPanel.hidden);
-  await click("ocrResumeDraftBtn");
-  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
-  assert.ok(await id("ocrReviewPanel").isVisible());
-  assert.equal(await id("ocrReviewInput").inputValue(), "D12347");
+  await assertNoScanDraft(page);
 
   await click("ocrZoomInBtn");
   await page.evaluate(() => showOcrReview("D12347", "Verify before saving", "warning"));
@@ -4799,7 +5099,14 @@ test("Big Entry keeps a corrected scan across an unmoved crop and reopening, the
   await page.waitForFunction(() => !ocrCropState.draftPending);
   assert.ok(await page.evaluate(() => ocrCropState.offsetX > 0));
   assert.ok(await id("ocrReviewPanel").isHidden());
-  assert.equal(await page.evaluate(async () => (await readOcrDraft(activeCloudPresetKey)).reviewCode), null);
+  await assertNoScanDraft(page);
+  await page.evaluate(() => showOcrReview("D12347", "Verify before saving", "warning"));
+  await page.reload();
+  await page.waitForFunction(() => auditStorageReady && !document.getElementById("inventoryApp").inert);
+  await assertNoScanDraft(page);
+  assert.ok(await id("ocrResumeDraftBtn").isHidden());
+  assert.ok(await id("ocrCropPanel").isHidden());
+  assert.equal(await id("containerInput").inputValue(), "");
   assert.deepEqual(await codes(), []);
 });
 
@@ -4809,7 +5116,7 @@ test("Big Entry camera zoom returns to baseline and discarding a reopened draft 
   await add("D88003");
   await click("entryModeBtn");
   await supplyCameraPhoto(device, "scanContainerOcrBtn", "ocrPhotoInput");
-  await page.waitForFunction(() => ocrCropState?.stored && !ocrPhotoRequest);
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
   assert.ok(await id("ocrZoomOutBtn").isDisabled());
   await click("ocrZoomInBtn");
   assert.ok(await page.evaluate(() => ocrCropState.zoom > 1));
@@ -4817,6 +5124,8 @@ test("Big Entry camera zoom returns to baseline and discarding a reopened draft 
   assert.equal(await page.evaluate(() => ocrCropState.zoom), 1);
   assert.ok(await id("ocrZoomOutBtn").isDisabled());
   await page.waitForFunction(() => !ocrCropState.draftPending);
+  await assertNoScanDraft(page);
+  await seedLegacyCameraDraft(page);
   await page.reload();
   await page.waitForFunction(() => auditStorageReady && storedOcrDraft && ocrCropPanel.hidden);
   await expand("containerEntryDetails");

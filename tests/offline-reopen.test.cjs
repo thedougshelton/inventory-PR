@@ -13,7 +13,7 @@ const browser = process.env.INVENTORY_FIREFOX === "1" ? firefox :
 // In these engines stop the server, block external requests and set the indicator.
 const simulateIndicator = browser === firefox || (browser === webkit && process.platform === "win32");
 
-test(browser.name() + " offline entries and a photo survive three restarts including an interrupted save", async t => {
+test(browser.name() + " offline restarts keep confirmed entries and legacy drafts but no new unconfirmed scans", async t => {
   const root = path.resolve(__dirname, "..");
   const worker = fs.readFileSync(path.join(root, "service-worker.js"), "utf8");
   const manifest = JSON.parse(worker.match(/const APP_PATHS = (\[[\s\S]*?\]);/)[1]);
@@ -106,8 +106,14 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
     await page.click("#ocrScanCropBtn");
     await page.locator("#ocrReviewInput").waitFor({ timeout: 60000 });
     assert.doesNotMatch(await page.locator("#ocrStatus").textContent(), /automatic reading failed/i);
-    await page.fill("#ocrReviewInput", code);
-    await page.waitForFunction(() => !ocrScanRunning && !ocrCropState.draftPending && ocrDraftSaveStatus.classList.contains("success"));
+    assert.equal(await page.inputValue("#ocrReviewInput"), "");
+    assert.equal(await page.isDisabled("#ocrUseVerifiedBtn"), true);
+    assert.equal(await page.textContent("#scanSuggestion"), "Use " + code);
+    await page.click("#scanSuggestion");
+    assert.equal(await page.inputValue("#ocrReviewInput"), code);
+    await page.waitForFunction(() => !ocrScanRunning && !ocrCropState.draftPending);
+    assert.equal(await page.evaluate(() => ocrCropState.stored), false);
+    assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
   }
   async function confirmScan() {
     await page.click("#ocrUseVerifiedBtn");
@@ -126,6 +132,9 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.deepEqual(saved.map(e => e.code), ["D12345", "D12346"]);
   await reviewPhoto("D12347");
   const photo = await page.evaluate(() => ocrCropState.dataUrl);
+  await page.fill("#ocrReviewInput", "D12348");
+  assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
+  assert.deepEqual(await page.evaluate(() => entries), saved);
 
   page = await launch(true);
   assert.equal(await page.inputValue("#cloudPreset"), "tampa_vacant");
@@ -133,11 +142,35 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.deepEqual(await page.evaluate(() => entries), saved);
   assert.match(await page.locator("#status").textContent(), /2 entries saved on this device.*D12346/i);
   assert.match(await page.locator("#pendingScanStatus").innerText(), /2 scans on device · 2 scans awaiting cloud save/i);
+  assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
+  assert.ok(await page.locator("#ocrResumeDraftBtn").isHidden());
+  assert.ok(await page.locator("#ocrCropPanel").isHidden());
+  assert.equal(await page.inputValue("#containerInput"), "");
+
+  // Confirm the bundled reader still works without a server after a cold restart.
+  await reviewPhoto("D12347");
+  await page.evaluate(() => { inventoryStorage.writeAudit = () => new Promise(() => {}); });
+  await page.click("#ocrUseVerifiedBtn");
+  await page.waitForFunction(() => auditWritePending);
+  assert.match(await page.locator("#ocrStatus").textContent(), /saving D12347.*keep the app open/i);
+  page = await launch(true);
+  assert.deepEqual(await page.evaluate(() => entries), saved);
+  assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
+  assert.ok(await page.locator("#ocrResumeDraftBtn").isHidden());
+
+  // An older installation could already have saved this photo. Preserve it
+  // unchanged if a confirmation is interrupted before the audit write commits.
+  assert.ok(await page.evaluate(dataUrl => changeOcrDraft(activeCloudPresetKey, null, {
+    presetKey: activeCloudPresetKey, id: "v130-offline", revision: 1, writer: "v130", dataUrl,
+    orientation: "horizontal", zoom: 1, offsetX: 0, offsetY: 0, reviewCode: "D12348"
+  }), photo));
+  page = await launch(true);
   await page.click("#ocrResumeDraftBtn");
   await page.locator("#ocrReviewInput").waitFor();
-  assert.equal(await page.inputValue("#ocrReviewInput"), "D12347");
+  assert.equal(await page.inputValue("#ocrReviewInput"), "D12348");
   assert.equal(await page.evaluate(() => ocrCropState.dataUrl), photo);
-  // Simulate quitting during a stalled save. The reviewable draft must remain until commit.
+  await page.fill("#ocrReviewInput", "D12347");
+  assert.equal(await page.evaluate(async () => (await readOcrDraft(activeCloudPresetKey)).reviewCode), "D12348");
   await page.evaluate(() => { inventoryStorage.writeAudit = () => new Promise(() => {}); });
   await page.click("#ocrUseVerifiedBtn");
   await page.waitForFunction(() => auditWritePending);
@@ -148,8 +181,9 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.match(await page.locator("#pendingScanStatus").innerText(), /2 scans awaiting cloud save/i);
   await page.click("#ocrResumeDraftBtn");
   await page.locator("#ocrReviewInput").waitFor();
-  assert.equal(await page.inputValue("#ocrReviewInput"), "D12347");
+  assert.equal(await page.inputValue("#ocrReviewInput"), "D12348");
   assert.equal(await page.evaluate(() => ocrCropState.dataUrl), photo);
+  await page.fill("#ocrReviewInput", "D12347");
   await confirmScan();
 
   page = await launch(true);
@@ -158,5 +192,43 @@ test(browser.name() + " offline entries and a photo survive three restarts inclu
   assert.deepEqual(await page.evaluate(() => entries.map(e => [e.code, e.initials])),
     [["D12345", "QA"], ["D12346", "QA"], ["D12347", "QA"]]);
   assert.equal(await page.evaluate(async () => (await readOcrDraft(activeCloudPresetKey)) ?? null), null);
+  if (browser === chromium) {
+    // No server or physical camera. Only substitute the video source. Use the
+    // cached capture, crop, Tesseract, character model and actual review UI.
+    await page.evaluate(() => {
+      const source = document.createElement("canvas");
+      source.width = 960;
+      source.height = 480;
+      const g = source.getContext("2d");
+      const stream = source.captureStream(30);
+      window.testVideo = stream;
+      let i = 0;
+      function draw() {
+        if (!stream.active) return;
+        g.fillStyle = "white";
+        g.fillRect(0, 0, 960, 480);
+        g.font = "bold 118px Arial";
+        g.textAlign = "center";
+        g.fillStyle = "black";
+        g.fillText("D12345", 480, 282);
+        g.fillRect((i++ % 70) * 10, 5, 8, 8);
+        requestAnimationFrame(draw);
+      }
+      draw();
+      Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => stream } });
+    });
+    await page.click("#openBurstBtn");
+    await page.click("#captureBurstBtn");
+    await page.locator("#ocrCropPanel").waitFor();
+    assert.ok(await page.evaluate(() => !testVideo.active && ocrCropState.frames.length >= 2));
+    await page.click("#ocrScanCropBtn");
+    await page.locator("#scanConfidence").waitFor({ timeout: 60000 });
+    assert.equal(await page.textContent("#scanSuggestion"), "Use D12345");
+    assert.equal(await page.textContent("#scanConfidence"), "High confidence");
+    assert.equal(await page.inputValue("#ocrReviewInput"), "");
+    assert.equal(await page.isDisabled("#ocrUseVerifiedBtn"), true);
+    assert.equal(await page.evaluate(() => readOcrDraft(activeCloudPresetKey)), null);
+    assert.deepEqual(await page.evaluate(() => entries.map(e => e.code)), ["D12345", "D12346", "D12347"]);
+  }
   assert.deepEqual(errors, []);
 });

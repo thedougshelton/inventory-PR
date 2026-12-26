@@ -1,10 +1,10 @@
 (() => {
   "use strict";
 
-  const FORBIDDEN_LETTERS = new Set(["A", "E", "F", "G", "H", "I", "J", "K", "L", "N", "O", "Q", "U", "V", "W", "X", "Y"]);
+  const FORBIDDEN_LETTERS = new Set("AEFGHIJKLMNOPQRSTUVWXYZ");
   const VALID_NUMERIC_STARTS = new Set(["3", "7", "8"]);
   const VALID_CONTAINER_CODE = typeof STANDARD_CONTAINER_CODE === "undefined"
-    ? /^(?:[BCD]\d{5}|(?:ZM|TR|PS)\d{4}|[378]\d{5})$/
+    ? /^[BCD378]\d{5}$/
     : STANDARD_CONTAINER_CODE;
 
   const validationMessage = value => {
@@ -19,7 +19,7 @@
     }
 
     if (code.length === 6 && !VALID_CONTAINER_CODE.test(code)) {
-      return "This does not match a valid container format. Verify all six characters before saving.";
+      return "Start with B, C, D, 3, 7 or 8, followed by five digits.";
     }
 
     return "";

@@ -18,7 +18,7 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 1. **On the computer**, choose the branch and audit type at the top, then enter your initials. In **Start Here**, check that **Computer view** is selected. Open **Audit Setup** and click **Choose SiteLink File**. Select the Excel or CSV file and check the count. Click **Send List to Phone** and wait for confirmation.
 2. **On the phone or tablet**, choose the same branch and audit type, enter your initials and check **Phone view** in **Start Here**. Tap **Get List from Computer**, verify the file and count, then tap **Start Scanning**.
-3. **Save each container** on your device. For a photo scan, compare all six characters with the label, correct any mistakes, then tap **Confirm & Save**. For a typed number, tap **Save Entry**. When you have internet access and are ready to send your scans, tap **Save Scans to Cloud**. Wait for **Cloud save complete** and check the count. Unfinished entries and scan drafts stay on this device.
+3. **Save each container** on your device. For a photo scan, compare all six characters with the label, correct any mistakes, then tap **Confirm & Save**. For a typed number, tap **Save Entry**. When you have internet access and are ready to send your scans, tap **Save Scans to Cloud**. Wait for **Cloud save complete** and check the count. Unconfirmed camera scans stay in the open page only.
 4. **Back on the computer**, click **Get Scans from Phone**. Check both session names, the date, list name and counts before confirming. If you see **SiteLink lists differ**, compare the example numbers and size differences. Cancel if the phone used a different list than you expected. Confirming replaces the audit on this computer, including its list, scans, notes, photos and editing lock. Click **Review Scans**, then **View Final Report**. Check the report, choose **Continue to Export & Lock**, then select **Final Export + Lock** to download the Excel file and lock the audit.
 
 For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
@@ -63,16 +63,34 @@ A dimension such as “8 ft × 16 ft” is ambiguous. The app uses a separate le
 
 Tap **Big Entry Mode** for larger controls. Enter your initials and check the size, condition and status for every container. These choices carry over to the next entry. Add optional notes before scanning or typing the number. The app requires exactly six letters or numbers and leaves overlong entries visible for correction.
 
-For camera scans, fit the number in the green box and tap **Scan Cropped Photo**. Compare all six characters with the photo. If automatic reading fails, type the number in the review field. Tap **Confirm & Save** once. For a permanent photo attachment, use the separate photo controls for the saved entry.
+For a live camera check, tap **Scan Multiple Frames**. Center one complete number in the green box, select **Vertical Box** for a stacked or sideways label and hold still while you tap **Capture 3 Frames**. The camera stops after capturing two or three distinct frames. Adjust the crop if needed, then tap **Scan 2 Frames** or **Scan 3 Frames**. If live preview is unavailable, use **Scan With Camera** or **Choose Photo to Scan** and tap **Scan Cropped Photo**. Both options work without the PC or internet once the app says **Ready offline**.
+
+Camera numbers start with B, C, D, 3, 7 or 8 and have exactly five more digits. The reader checks the whole label and the six individual character shapes independently of SiteLink. It never fills in a missing D. Manual entry and file import still accept previously supported formats.
+
+- **High confidence** means that multiple frames and the shape checks agree. Always compare the suggestion with the actual container.
+- **Needs review** can mean a single photo, a quality warning or a disagreement. A question mark flags a character to check. If any character is disputed, the app withholds the suggestion. Retake the photo or type the full number after checking it in person.
+- **Unable to verify** means the reader could not verify a full number. Move closer, avoid glare and try again or enter the number yourself.
+
+Check the enlarged crop against the actual label. If all six characters match a suggestion, tap **Use** followed by the displayed number, then **Confirm & Save**. You can also type the number yourself. A suggestion alone never saves an entry. If the readings disagree, retake the photo or verify the number in person. Keep a verified number even when it is missing from SiteLink. It will appear under **Found — Not on List**. To keep a permanent photo attachment, use the separate photo controls for the saved entry.
+
+**Learn these character shapes** is optional and starts unchecked on each review. When the reader can separate six shapes, you can opt in after checking the label. Only a successful **Confirm & Save** adds examples for this audit type in this browser. The reader keeps small, individually labeled shape samples grouped by character, up to 32 per character. It does not store the source photo or number sequence for training or include the examples in cloud saves or backups.
+
+## Optional second read with PC AI
+
+1. On the Windows computer with Ollama and the local `gemma4:12b` vision model, open **Start Inventory Camera AI.cmd** in the Inventory PR folder. It uses Node.js 22.14 or newer, including the Codex desktop runtime. Leave the PC awake and the window open.
+2. On your phone, open **Container Entry → Second read with PC AI (optional)**. Enter the temporary code shown in the PC window and tap **Connect to PC**. Keep it private to one device. Anyone with the code could receive label crops during that session. The code is separate from your audit PIN. Closing the window ends the link, and the code expires after eight hours. Pair again after reloading the page.
+3. After **Scan Cropped Photo**, tap **Check with PC AI** before selecting a number. Both devices need internet for this check. Wait for the result or tap **Stop PC check** to continue locally. Stopping ignores any later answer. If the readers disagree, the suggestion is withheld. When only the PC can read the label, compare it with the original and type the number yourself. Always check all six characters before confirming.
+
+The PC command does not open a network port. The devices use the existing Supabase Realtime service to relay encrypted messages. The app sends a compressed image of just the green box and its orientation only when you request a check. The reader has no access to the audit PIN, uploaded list, entries or notes. It does not write photos to files or the audit database. Leave other information outside the box. Closing the page drops the pairing. Scans are never queued for AI when offline. Use **Save Scans to Cloud** separately to send confirmed entries.
 
 Open **Last 10 Entries** under **Container Entry** in either regular or Big Entry Mode. On the row for the container you want, tap **Edit** to make a correction, then **Save Edit**. Tap **Take Picture** on that row to save a photo directly to that entry. If it already has a photo, **Replace Picture** asks for confirmation first.
 
-If interrupted, reopen the same audit on the same device and resume the unfinished scan. If cloud saving fails, keep your local audit and retry. Avoid loading an older cloud copy over newer work.
+Keep the page open until you confirm and see the entry saved. Closing it first means you must retake a new scan. You can still resume drafts saved by older versions. If cloud saving fails, keep your local audit and retry. Avoid loading an older cloud copy over newer work.
 
 ## Scanning offline on an iPhone
 
 1. Open the installed app or website while online. Check the branch and audit type, load the SiteLink list and wait for **Ready offline**. If the app shows **Offline manual entry only**, reconnect before relying on the camera reader.
-2. After **Confirm & Save** or **Save Entry**, wait for the container number and **on this device**. While **Saving** is visible, leave the app open. A saved scan draft still needs your confirmation.
+2. After **Confirm & Save** or **Save Entry**, wait for the container number and **on this device**. While **Saving** is visible, leave the app open.
 3. Reopen the same website or Home Screen app on the same phone and choose the same audit. Check **Active Entries** and **Last Container Number**. If **Resume Unfinished Scan** appears, check **Last 10 Entries** first. If the container was already saved, skip the duplicate. Otherwise verify all six characters against the photo before saving.
 4. When connected again, tap **Save Scans to Cloud** and wait for **Cloud save complete**. Reconnecting alone does not upload anything.
 
@@ -84,7 +102,7 @@ Use a regular browsing session. Keep this site's data and enough free space on y
 - **Saved on device · Cloud save needed** means your entries are stored on this device. Offline, the badge says **Cloud not updated**.
 - **Awaiting cloud save** counts new or changed scans and deletions since the last confirmed cloud save or load. A changed photo counts as a change to its scan. The count appears below the inventory totals in both views. If an older version left no record of which scans were sent, the count resumes after the next confirmed save.
 - **Back online** reminds you to upload when ready. **Go to Cloud Save** takes you to the button. **Later** dismisses the reminder. Neither sends records. Tap **Save Scans to Cloud** and wait for confirmation.
-- **Saved to Cloud** applies to saved entries. An unfinished draft stays on this device.
+- **Saved to Cloud** applies to saved entries. An unfinished manual draft stays on this device. New camera work stays in memory until you confirm.
 
 Big Entry Mode warns when an audit reaches 80% of the cloud upload limit or when the browser reports at least 85% of its storage in use. Use **Go to Full Audit Backup** to keep a separate copy before attaching more photos.
 

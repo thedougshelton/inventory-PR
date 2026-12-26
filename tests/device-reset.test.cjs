@@ -75,7 +75,7 @@ async function openApp(t, phone = true) {
   return { page, dialogs, expand, reopen, reset, recover };
 }
 
-// Use the app's entry and import controls, then add a deleted record, photo and unfinished scan.
+// Add a deleted record, photo and a stored scan from an earlier release to a synthetic audit.
 async function seed({ page, expand }, preset, code) {
   await page.selectOption("#cloudPreset", preset);
   await page.setInputFiles("#occupiedFileInput", {
@@ -279,7 +279,34 @@ test("changing audits during the draft check cannot redirect a reset", async t =
   assert.deepEqual(await state(page), occupied);
 });
 
-test("camera-only drafts recover their original inspection fields after later changes", async t => {
+test("a phone reset cannot erase a new unconfirmed camera scan or the audit beneath it", async t => {
+  const device = await openApp(t);
+  const { page, expand, dialogs, reopen } = device;
+  await seed(device, "tampa", "D32102");
+  const original = await state(page);
+  const copies = await history(page);
+  // WebKit routes even the local object URL created for this synthetic image.
+  await page.route(/^blob:http:\/\/127\.0\.0\.1:5188\//, route => route.continue());
+  const image = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click("#chooseContainerOcrPhotoBtn")]);
+  await chooser.setFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+  await page.waitForFunction(() => ocrCropState?.stored === false && !ocrPhotoRequest);
+  await page.evaluate(() => showOcrReview("D32103", "Check the number.", "warning"));
+  dialogs.messages.length = 0;
+  await expand("deviceResetDetails");
+  await page.fill("#deviceResetConfirm", "CLEAR");
+  await page.click("#deviceResetBtn");
+  assert.match(await page.innerText("#deviceResetFeedback"), /finish.*scan/i);
+  assert.deepEqual(dialogs.messages, []);
+  assert.equal(await page.inputValue("#ocrReviewInput"), "D32103");
+  assert.deepEqual(await state(page), original);
+  assert.deepEqual(await history(page), copies);
+  await reopen();
+  assert.deepEqual(await state(page), original);
+  assert.deepEqual(await history(page), copies);
+});
+
+test("legacy camera-only drafts recover their original inspection fields after later changes", async t => {
   const device = await openApp(t);
   const { page, reset, recover, expand } = device;
   await seed(device, "tampa", "D32101");
