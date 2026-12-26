@@ -209,6 +209,18 @@ async function exercise(t, device, extraWidths = []) {
   await page.tap('[data-ocr-orientation="horizontal"]');
   await page.evaluate(() => showOcrReview("D12346", "Check number", "info"));
   await check("photo review");
+  if (extraWidths.length) {
+    // Older WebKit kept the previous row height when rotating in regular entry mode.
+    await page.tap("#entryModeBtn");
+    assert.equal(await page.getAttribute("#entryModeBtn", "aria-pressed"), "false");
+    const scan = page.locator("#ocrScanCropBtn");
+    await scan.waitFor({ state: "visible" });
+    for (const width of [629, 481, 768, 506]) {
+      await page.setViewportSize({ width, height: width === 629 ? 375 : 800 });
+      assert.ok(await scan.evaluate(el => el.scrollHeight <= el.clientHeight + 2),
+        "Scan Cropped Photo label must fit at " + width + "px");
+    }
+  }
   assert.deepEqual(await page.evaluate(() => entries.map(e => e.code)), ["D12345", "D98765"]);
   assert.deepEqual(errors, []);
 }

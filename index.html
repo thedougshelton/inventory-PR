@@ -860,10 +860,13 @@
     }
 
     .ocr-crop-controls {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      display: flex;
+      flex-wrap: wrap;
       gap: 8px;
     }
+
+    .ocr-crop-controls button { flex: 1 1 7em; min-width: 0; }
+    #ocrScanCropBtn { flex: 2 1 14em; }
 
     .ocr-orientation-controls {
       display: grid;
@@ -2199,13 +2202,10 @@
         grid-template-columns: minmax(0, 1fr);
       }
 
-      .ocr-crop-controls,
       .actions.three,
       .actions.four {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
-
-      #ocrScanCropBtn { grid-column: 1 / -1; }
     }
 
     .actions > button:only-child { grid-column: 1 / -1; }
@@ -2279,7 +2279,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v123</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v124</span>
       </div>
     </header>
 
@@ -11298,7 +11298,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v123 · " + label;
+      offlineBadge.textContent = "v124 · " + label;
       offlineBadge.className = "badge " + state;
     }
 

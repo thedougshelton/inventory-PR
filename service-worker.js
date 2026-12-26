@@ -1,4 +1,4 @@
-const CACHE_NAME = "inventory-pr-" + self.registration.scope + "v123";
+const CACHE_NAME = "inventory-pr-" + self.registration.scope + "v124";
 const APP_PATHS = [
   "./",
   "./index.html",
