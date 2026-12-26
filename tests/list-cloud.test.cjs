@@ -134,11 +134,31 @@ test("concurrent inserts and updates preserve the newer row even for legacy list
   }
 });
 
+test("a blocked list correction stops on archive failure or a newer cloud save", async () => {
+  for (const failed of [true, false]) {
+    const db = mockCloud();
+    const old = { sync_key: occupied, updated_at: "2026-08-20T16:00:00Z",
+      payload: { occupiedMaster: { ...payload.occupiedMaster, fileName: "VACANT.xlsx" } } };
+    const newer = { sync_key: occupied, updated_at: "2026-12-24T16:00:00Z", payload };
+    db.secure.set(occupied, old);
+    db.beforeWrite = rows => {
+      if (failed) throw new Error("Simulated archive failure");
+      rows.set(occupied, newer);
+    };
+    await db.send({ ...save(), expectedUpdatedAt: old.updated_at }, failed ? 500 : 409);
+    assert.deepEqual(db.secure.get(occupied), failed ? old : newer);
+    if (!failed) assert.deepEqual([...db.secure.values()].find(row => row.sync_key.includes("_BLOCKED_LIST_")).payload, old.payload);
+  }
+});
+
 test("a list-only upload cannot erase PR scans, even from an older app with the current revision", async () => {
   for (const key of [full, vacant + "_FULL_AUDIT"]) {
     for (const historyOnly of [false, true]) {
       const db = mockCloud();
-      const empty = { ...payload, syncType: "fullAuditBackup", entries: [], deletedEntries: [] };
+      const empty = {
+        ...payload, syncType: "fullAuditBackup", auditPreset: key === full ? "tampa" : "tampa_vacant",
+        entries: [], deletedEntries: []
+      };
       const recorded = { ...empty, [historyOnly ? "deletedEntries" : "entries"]: [{ code: "D43210" }] };
       const { row } = await db.send(save(key, recorded));
       const blocked = await db.send({ ...save(key, empty), expectedUpdatedAt: row.updated_at }, 400);
@@ -182,6 +202,109 @@ test("PR list slots reject full audits and wrong presets, preserving full audit 
   assert.equal(db.secure.size, 2);
   assert.equal(db.rpcCalls.length, 0);
 });
+
+for (const [slot, preset, label, otherPreset, otherLabel] of [
+  [occupied, "tampa", "Occupied", "tampa_vacant", "Vacant"],
+  [vacant, "tampa_vacant", "Vacant", "tampa", "Occupied"]
+]) {
+  test(label + " cloud slots reject wrong presets and conflicting names before modifying data or history", async () => {
+    const db = mockCloud();
+    const master = {
+      ...payload.occupiedMaster, fileName: "Tampa" + label + "Units.xlsx", auditPreset: preset,
+      rawRows: [
+        ["SHEET: " + label + " Units"], ["Unit", "Notes"], ["D12345", otherLabel],
+        ["UPLOADED FILE", otherLabel + ".xlsx"], ["SHEET: " + otherLabel], [],
+        ["SHEET: " + otherLabel, "ordinary row with multiple cells"]
+      ]
+    };
+    const list = { ...payload, occupiedMaster: master, auditPreset: preset };
+    const audit = {
+      syncType: "fullAuditBackup", auditPreset: preset, sessionName: otherLabel, occupiedMaster: master,
+      entries: [{ code: "D12345", notes: otherLabel }], deletedEntries: [{ code: "D54321" }]
+    };
+    const rows = [];
+    for (const [key, data] of [[slot, list], [slot + "_FULL_AUDIT", audit]]) {
+      const { row } = await db.send(save(key, data));
+      rows.push([key, data, row.updated_at]);
+    }
+    const before = structuredClone(db.secure);
+    for (const [key, data, expectedUpdatedAt] of rows) {
+      const reject = async changes => {
+        const attempt = save(key, { ...data, ...changes });
+        const result = await db.send({ ...attempt, expectedUpdatedAt }, 400);
+        assert.equal(result.code, "AUDIT_TYPE_MISMATCH", JSON.stringify(changes));
+        assert.deepEqual(db.secure, before);
+      };
+      await reject({ auditPreset: otherPreset });
+      await reject({ auditPreset: "unknown" });
+      await reject({ occupiedMaster: { ...master, auditPreset: otherPreset } });
+      await reject({ occupiedMaster: { ...master, blockedListArchive: { codes: ["D99999"] } } });
+      for (const fileName of [
+        "Tampa_" + otherLabel.toUpperCase() + "_Units.csv", "Tampa" + otherLabel + "Units.xls",
+        otherLabel + "2026.xlsx", "TAMPA" + otherLabel.toUpperCase() + "UNITAUDIT.xlsx",
+        "Vacant_and_Occupied.xlsx", "OccupiedVacant.csv"
+      ]) await reject({ occupiedMaster: { ...master, fileName } });
+      await reject({ occupiedMaster: { ...master, sourceFileName: otherLabel + ".xlsx" } });
+      const cover = [["UPLOADED FILE", otherLabel + ".csv"], ["IMPORTED", "July"], [], ["Unit"], ["D12345"]];
+      const otherSheet = [["SHEET: " + otherLabel + " Units"], ["Unit"], ["D12345"]];
+      for (const rawRows of [
+        cover, [["SHEET: FULL UPLOADED DOCUMENT"], ...cover], otherSheet,
+        [["Tampa " + otherLabel + " Units"], ["Unit", "Size"], ["D12345", 12]],
+        [...master.rawRows, [], ...otherSheet],
+        [...master.rawRows, ["", ""], ["SHEET: July", ""], ...cover]
+      ]) {
+        await reject({ occupiedMaster: { ...master, rawRows } });
+      }
+    }
+  });
+
+  test(label + " accepts neutral legacy records and replaces a mismatched list without touching scans or other slots", async () => {
+    const db = mockCloud();
+    const fullKey = slot + "_FULL_AUDIT";
+    const wrong = { occupiedMaster: { ...payload.occupiedMaster, fileName: otherLabel + ".xlsx" } };
+    const original = { ...wrong, entries: [{ code: "D12345" }], deletedEntries: [{ code: "D54321" }] };
+    const expectedUpdatedAt = "2026-01-01T10:00:00Z";
+    const otherSlot = slot === vacant ? occupied : vacant;
+    for (const [key, data] of [[slot, wrong], [fullKey, original], [otherSlot, wrong]]) {
+      db.secure.set(key, { sync_key: key, updated_at: expectedUpdatedAt, payload: structuredClone(data) });
+    }
+    const before = structuredClone(db.secure);
+    const { rows, blockedAuditList, listWatch } = await db.send({ ...load(slot), wantListWatch: true });
+    assert.deepEqual(rows, []);
+    assert.deepEqual(blockedAuditList, { sync_key: slot, updated_at: expectedUpdatedAt });
+    assert.deepEqual(await db.send(status(listWatch, slot)), { list: null });
+    assert.equal((await db.send(status(listWatch, otherSlot))).list.count, 1);
+    const conflict = await db.send(load(fullKey), 400);
+    assert.equal(conflict.code, "AUDIT_TYPE_MISMATCH");
+    await db.send({ ...load(), syncKeys: [slot, otherSlot] }, 400);
+    await db.send({ ...load(), syncKeys: [fullKey, otherSlot] }, 400);
+    const legacy = { occupiedMaster: { ...payload.occupiedMaster, fileName: "Unoccupied_July.xlsx" } };
+    await db.send(save(slot, legacy), 409);
+    const blind = save(slot, legacy);
+    delete blind.expectedUpdatedAt;
+    await db.send(blind, 409);
+    assert.deepEqual(db.secure, before);
+    await db.send({ ...save(slot, legacy), expectedUpdatedAt: blockedAuditList.updated_at });
+    const archived = [...db.secure.keys()].find(key => key.startsWith(slot + "_BLOCKED_LIST_"));
+    assert.deepEqual(db.secure.get(archived).payload, wrong);
+    await db.send(load(archived), 400);
+    assert.equal((await db.send(status(listWatch, slot))).list.count, 1);
+    assert.deepEqual((await db.send(load(slot))).rows[0].payload, legacy);
+    assert.deepEqual(db.secure.get(fullKey), before.get(fullKey));
+    assert.deepEqual((await db.send(load(otherSlot))).rows[0].payload, wrong);
+    const corrected = { ...original, ...legacy, auditPreset: preset };
+    await db.send({ ...save(fullKey, corrected), expectedUpdatedAt });
+    const { revisions } = await db.send({ action: "history", pin, syncKey: fullKey });
+    assert.equal(revisions.length, 1);
+    const previous = await db.send({ action: "load_revision", pin, syncKey: fullKey, revisionKey: revisions[0].sync_key }, 400);
+    assert.equal(previous.code, "AUDIT_TYPE_MISMATCH");
+    assert.deepEqual(db.secure.get(revisions[0].sync_key).payload, original);
+    assert.deepEqual((await db.send(load(fullKey))).rows[0].payload, corrected);
+    const pair = await db.send({ ...load(), syncKeys: [slot, fullKey] });
+    assert.deepEqual(pair.rows.map(row => row.payload), [legacy, corrected]);
+    assert.equal(pair.blockedAuditList, undefined);
+  });
+}
 
 test("protected ZS is disabled until cutover and only forwards authenticated, paired revision checks", async () => {
   const db = mockCloud();

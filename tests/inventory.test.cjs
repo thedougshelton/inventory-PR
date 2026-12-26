@@ -1002,10 +1002,11 @@ test("SiteLink imports count the current rows and keep starred numbers and origi
     assert.ok(await id("sendListBtn").isEnabled());
     assert.deepEqual(await codes(), ["D24680"]);
   }
-  cloud.cancel = true;
+  cloud.lastConfirmation = "";
   await upload(9, "Tampa - Vacant Units.xlsx");
-  await page.waitForFunction(() => /upload canceled/i.test(auditDocumentStatus.textContent));
-  assert.match(cloud.lastConfirmation, /Vacant Units.*Tampa Occupied Audit.*Tampa Vacant Unit Audit/);
+  await page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+  assertWrongAudit(await id("auditDocumentStatus").textContent());
+  assert.equal(cloud.lastConfirmation, "", "a conflicting original filename cannot be overridden");
   await page.reload();
   await page.waitForFunction(() => auditStorageReady);
   assert.deepEqual(await codes(), ["D24680"]);
@@ -1094,11 +1095,22 @@ test("A previous Excel report supplies only the original SiteLink rows, never sc
   await page.waitForFunction(() => /original SiteLink file/i.test(auditDocumentStatus.textContent));
   assert.deepEqual(await page.evaluate(() => occupiedMaster), saved);
   assert.deepEqual(await codes(), ["D60100"]);
+  // Both the original Yard.csv and the report's new name are generic.
+  // Its Final Report tab still identifies the original Occupied audit.
+  await id("cloudPreset").selectOption("tampa_vacant");
+  await upload(noPhoto);
+  await page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+  assertWrongAudit(await id("auditDocumentStatus").textContent());
+  assert.deepEqual(await page.evaluate(() => occupiedMaster.codes), []);
+  await id("cloudPreset").selectOption("tampa");
+  assert.deepEqual(await page.evaluate(() => occupiedMaster), saved);
+  assert.deepEqual(await codes(), ["D60100"]);
   assert.deepEqual(cloud.calls, []);
 });
 
 test("Reusing a final report keeps multiple original SiteLink sheets separate over repeated exports", async t => {
   const { page, id, cloud, codes } = await setup(t);
+  await id("cloudPreset").selectOption("tampa_vacant");
   let data = await page.evaluate(() => {
     const book = XLSX.utils.book_new();
     const sheet = rows => XLSX.utils.aoa_to_sheet(rows);
@@ -1115,7 +1127,7 @@ test("Reusing a final report keeps multiple original SiteLink sheets separate ov
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(data, "base64")
     });
     await page.waitForFunction(rev => !auditWritePending && inventoryStorage.getAuditRevision(activeCloudPresetKey) > rev, revision);
-    if (i < 2) assert.match(cloud.lastConfirmation, /file says Vacant Units/);
+    assert.match(cloud.lastConfirmation, /Tampa Vacant Unit Audit/);
     const result = await page.evaluate(() => ({
       items: occupiedMaster.items.map(item => [item.code, item.type]),
       rows: occupiedMaster.rawRows.length,
@@ -2591,79 +2603,301 @@ test("SiteLink handoff stays separate from progress, checks only metadata on reo
   assert.ok(await phone.id("listUpdate").isHidden());
 });
 
-test("SiteLink hints ignore ambiguous and matching names and never infer an audit from unit rows", async t => {
-  const pc = await setup(t);
-  assert.deepEqual(await pc.page.evaluate(() => [
-    siteLinkAuditHint("Tampa_Occupied_Units.csv", "tampa"),
-    siteLinkAuditHint("Tampa-Vacant.csv", "tampa_vacant"),
-    siteLinkAuditHint("Vacant_and_Occupied.xlsx", "tampa"),
-    siteLinkAuditHint("Unoccupied.csv", "tampa_vacant"),
-    siteLinkAuditHint("July.xlsx", "tampa", [[["Unit", "Type"], ["D10000", "Vacant"]]], [{ rowIndex: 0 }]),
-    siteLinkAuditHint("Occupied.xlsx", "tampa", [[["UPLOADED FILE", "Vacant.xlsx"]]], [{ rowIndex: 2 }])
-  ]), ["", "", "", "", "", ""]);
-  await pc.id("occupiedFileInput").setInputFiles({
-    name: "July.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\nD10000,12\n")
+function assertWrongAudit(message) {
+  assert.match(message, /blocked|cannot|wrong audit|does not match/i);
+  assert.match(message, /vacant/i);
+  assert.match(message, /occupied/i);
+}
+
+async function uploadSiteLink(device, name, code) {
+  await device.id("occupiedFileInput").setInputFiles({
+    name, mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\n" + code + ",12\n")
   });
-  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await device.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+}
+
+const auditSnapshot = device => device.page.evaluate(() => ({
+  preset: activeCloudPresetKey, revision: inventoryStorage.getAuditRevision(activeCloudPresetKey),
+  entries, deletedEntries, occupiedMaster, form: currentEntryForm(), count: listTotalMetric.textContent
+}));
+
+test("SiteLink accepts generic names without inferring an audit from unit rows", async t => {
+  const pc = await setup(t);
+  for (const name of ["Unoccupied.csv", "July.csv"]) {
+    await pc.id("occupiedFileInput").setInputFiles({
+      name, mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size,Notes\nD10000,12,Vacant\n")
+    });
+    await pc.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+    assert.equal(await pc.page.evaluate(() => occupiedMaster.fileName), name.toUpperCase());
+  }
   pc.cloud.cancel = true;
   await pc.click("sendListBtn");
   assert.deepEqual(pc.cloud.calls, ["load", "save"], "neutral first send has no extra confirmation");
 });
 
-for (const [preset, name, warning] of [
-  ["tampa", "July_Vacant.csv", /file says Vacant.*selected Tampa Occupied Audit/i],
-  ["tampa_vacant", "July-Occupied-Units.csv", /file says Occupied.*selected Tampa Vacant Unit Audit/i]
+test("SiteLink blocks mismatched and mixed uploads and keeps both audits' lists, scans and drafts separate", async t => {
+  const pc = await setup(t);
+  const snapshots = new Map();
+  for (const [preset, correct, code, draft, wrong] of [
+    ["tampa", "Tampa_Occupied_Units.csv", "D10101", "D10102", ["July_Vacant.csv", "TampaVacantUnits.csv"]],
+    ["tampa_vacant", "Tampa-Vacant.csv", "D20201", "D20202", ["July-Occupied-Units.csv", "TampaOccupiedUnits.csv"]]
+  ]) {
+    await pc.id("cloudPreset").selectOption(preset);
+    assert.deepEqual(await pc.codes(), []);
+    assert.equal(await pc.id("listTotalMetric").textContent(), "—");
+    assert.equal(await pc.id("containerInput").inputValue(), "");
+    assert.equal(await pc.id("notesInput").inputValue(), "");
+    await uploadSiteLink(pc, correct, code);
+    await pc.add(code);
+    await pc.id("containerInput").fill(draft);
+    await pc.id("notesInput").fill("Check " + draft);
+    const before = await auditSnapshot(pc);
+    assert.deepEqual(before.occupiedMaster.codes, [code]);
+    assert.equal(before.count, "1");
+    snapshots.set(preset, before);
+    for (const name of [...wrong, "Vacant_and_Occupied.csv"]) {
+      pc.cloud.lastConfirmation = "";
+      await uploadSiteLink(pc, name, "D90909");
+      assertWrongAudit(await pc.id("auditDocumentStatus").textContent());
+      assert.equal(pc.cloud.lastConfirmation, "", name + " must not offer an override");
+      assert.deepEqual(await auditSnapshot(pc), before, name);
+    }
+  }
+  await pc.page.reload();
+  await pc.page.waitForFunction(() => auditStorageReady);
+  for (const [preset, expected] of snapshots) {
+    await pc.id("cloudPreset").selectOption(preset);
+    assert.deepEqual(await auditSnapshot(pc), expected);
+  }
+  assert.deepEqual(pc.cloud.calls, []);
+});
+
+test("SiteLink blocks a generic workbook with both Vacant and Occupied sheets before combining rows", async t => {
+  const pc = await setup(t);
+  await uploadSiteLink(pc, "Current.csv", "D30301");
+  const before = await auditSnapshot(pc);
+  const data = await pc.page.evaluate(() => {
+    const book = XLSX.utils.book_new();
+    for (const [sheet, code] of [["Vacant Units", "D30302"], ["Occupied Units", "D30303"]]) {
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Unit", "Size"], [code, 12]]), sheet);
+    }
+    return XLSX.write(book, { bookType: "xlsx", type: "base64" });
+  });
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "Monthly.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(data, "base64")
+  });
+  await pc.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+  assertWrongAudit(await pc.id("auditDocumentStatus").textContent());
+  assert.deepEqual(await auditSnapshot(pc), before);
+});
+
+test("SiteLink blocks an opposite report title even when a CSV has a generic name", async t => {
+  const pc = await setup(t);
+  const before = await auditSnapshot(pc);
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "July.csv", mimeType: "text/csv", buffer: Buffer.from("Tampa Vacant Units\nUnit Number,Size\nD90909,12\n")
+  });
+  await pc.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+  assertWrongAudit(await pc.id("auditDocumentStatus").textContent());
+  assert.deepEqual(await auditSnapshot(pc), before);
+});
+
+test("an unassigned shared SiteLink list stays recoverable without appearing in either audit", async t => {
+  const pc = await setup(t, {}, () => localStorage.setItem("warehouse_inventory_monthly_occupied_v1",
+    JSON.stringify({ fileName: "JULY.xlsx", codes: ["D20201"] })));
+  assertWrongAudit(await pc.id("blockedListNotice").textContent());
+  assert.equal(await pc.id("listTotalMetric").textContent(), "—");
+  const stored = () => pc.page.evaluate(() => {
+    const original = JSON.parse(localStorage.getItem("warehouse_inventory_monthly_occupied_v1"));
+    const backup = makePortableAuditBackup();
+    const restored = dataFromJsonBackup(backup);
+    return [original, restored.occupiedMaster.blockedListArchive.source, restored.occupiedMaster.codes];
+  });
+  const [original, recovered, codes] = await stored();
+  assert.deepEqual(original.codes, ["D20201"]);
+  assert.deepEqual(recovered, original);
+  assert.deepEqual(codes, []);
+  await pc.id("cloudPreset").selectOption("tampa_vacant");
+  assert.ok(await pc.id("blockedListNotice").isHidden());
+  assert.equal(await pc.id("listTotalMetric").textContent(), "—");
+  await pc.id("cloudPreset").selectOption("tampa");
+  assert.deepEqual(await stored(), [original, recovered, codes]);
+});
+
+test("A wrong-audit SiteLink list from an older device stays stored but cannot be sent", async t => {
+  const pc = await setup(t, {}, () => {
+    localStorage.setItem("warehouse_inventory_monthly_occupied_v1_tampa", JSON.stringify({
+      fileName: "TAMPA VACANT UNITS.CSV", importedAt: "2026-07-01T14:00:00.000Z", codes: ["D20201"],
+      items: [{ code: "D20201", type: "12 ft", rawType: "12" }], rawRows: [["Unit", "Size"], ["D20201", 12]]
+    }));
+  });
+  const before = await auditSnapshot(pc);
+  assert.deepEqual(before.occupiedMaster.codes, []);
+  assert.equal(before.count, "—");
+  assert.ok(await pc.id("blockedListNotice").isVisible());
+  assertWrongAudit(await pc.id("blockedListNotice").textContent());
+  assert.ok(await pc.id("sendListBtn").isHidden() || await pc.id("sendListBtn").isDisabled());
+  await pc.page.evaluate(() => transferInventoryList(true));
+  assert.equal(pc.cloud.row, null);
+  assert.ok(!pc.cloud.calls.includes("save"));
+  assert.deepEqual(await auditSnapshot(pc), before);
+  const stored = () => pc.page.evaluate(() => JSON.parse(
+    inventoryStorage.getValue("tampa", occupiedMasterStorageKey("tampa"))));
+  const originalList = await stored();
+  assert.deepEqual(originalList.codes, ["D20201"]);
+  await pc.add("D10101");
+  await pc.page.reload();
+  await pc.page.waitForFunction(() => auditStorageReady);
+  assert.deepEqual(await stored(), originalList);
+  assert.deepEqual(await pc.codes(), ["D10101"]);
+  assert.ok(await pc.id("blockedListNotice").isVisible());
+  assert.doesNotMatch(await pc.page.evaluate(() => JSON.stringify(buildCloudPayload())), /D20201/);
+  await uploadSiteLink(pc, "Occupied.csv", "D10101");
+  assert.ok(await pc.id("blockedListNotice").isHidden());
+  assert.deepEqual((await stored()).codes, ["D10101"]);
+  assert.deepEqual(await pc.codes(), ["D10101"]);
+  const recovery = await pc.page.evaluate(() => inventoryStorage.readRecoveryCopy(
+    activeCloudPresetKey, inventoryStorage.getRecoveryCopies(activeCloudPresetKey)[0].id));
+  assert.deepEqual(recovery.occupiedMaster.blockedListArchive, originalList);
+});
+
+test("SiteLink checks the actual outgoing list even if it has changed since upload", async t => {
+  const pc = await setup(t);
+  await uploadSiteLink(pc, "Current.csv", "D10101");
+  await pc.page.evaluate(() => { occupiedMaster.fileName = "VACANT_UNITS.CSV"; });
+  const before = await auditSnapshot(pc);
+  await pc.page.evaluate(() => transferInventoryList(true));
+  assertWrongAudit(await pc.id("listTransferStatus").textContent());
+  assert.ok(!pc.cloud.calls.includes("save"));
+  assert.deepEqual(await auditSnapshot(pc), before);
+});
+
+test("SiteLink mismatch cannot enter an audit through JSON, device recovery, cloud scans or cloud history", async t => {
+  const pc = await setup(t);
+  await uploadSiteLink(pc, "Occupied.csv", "D10101");
+  await pc.add("D10101");
+  const { page, id, click, expand, cloud } = pc;
+  const bad = await page.evaluate(() => {
+    const copy = structuredClone(makePortableAuditBackup());
+    copy.occupiedMaster.fileName = "TAMPA - VACANT UNITS.XLSX";
+    copy.entries[0].code = "D22222";
+    return copy;
+  });
+  const saved = await page.evaluate(async bad => {
+    const copy = { ...buildRecoverySnapshot("PRIOR AUDIT", activeCloudPresetKey),
+      entries: bad.entries, occupiedMaster: bad.occupiedMaster };
+    const ok = await appendAuditRecoveryCopy(activeCloudPresetKey, copy);
+    renderRecoveryStatus();
+    return ok;
+  }, bad);
+  assert.ok(saved);
+  const before = await auditSnapshot(pc);
+  cloud.lastConfirmation = "";
+  const current = { sync_key: "TAMPA_MONTHLY_AUDIT_FULL_AUDIT", updated_at: bad.exportedAt, payload: bad };
+  const revision = { ...current, sync_key: current.sync_key + "_REV_1234567890123" };
+  cloud.row = current;
+  await click("loadCloudCombinedBtn");
+  assertWrongAudit(await id("cloudSyncStatus").textContent());
+  assert.deepEqual(await auditSnapshot(pc), before);
+  await expand("auditBackupDetails");
+  await expand("cloudHistoryDetails");
+  cloud.reply = data => data.action === "history" ? { current, revisions: [revision] } :
+    { row: revision, currentUpdatedAt: current.updated_at };
+  await click("refreshCloudHistoryBtn");
+  await id("cloudHistorySelect").selectOption({ index: 1 });
+  await click("loadCloudHistoryBtn");
+  assertWrongAudit(await id("cloudHistoryStatus").textContent());
+  assert.deepEqual(await auditSnapshot(pc), before);
+  await expand("deviceRecoveryDetails");
+  await click("restoreLastChangeBtn");
+  assert.match(await id("localRecoveryStatus").textContent(), /could not be restored|blocked/i);
+  assert.equal(cloud.lastConfirmation, "");
+  assert.deepEqual(await auditSnapshot(pc), before);
+  await click("toggleImportPanelBtn");
+  for (const backup of [bad, { transferType: "monthlyOccupiedSetup", occupiedMaster: bad.occupiedMaster }]) {
+    await id("backupFileInput").setInputFiles({
+      name: "previous.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup))
+    });
+    await page.waitForFunction(() => pendingImport || /import preview failed/i.test(selectedFileInfo.textContent));
+    assertWrongAudit(await id("selectedFileInfo").textContent());
+    assert.ok(await id("applyImportBtn").isDisabled());
+    await click("clearFileBtn");
+    assert.deepEqual(await auditSnapshot(pc), before);
+  }
+});
+
+for (const [preset, key, valid, invalid] of [
+  ["tampa", "TAMPA_MONTHLY_AUDIT", "Occupied", "Vacant"],
+  ["tampa_vacant", "TAMPA_VACANT_UNIT_AUDIT", "Vacant", "Occupied"]
 ]) {
-  test("SiteLink mismatch prompts once per send and load without changing scans in " + preset, async t => {
+  test("SiteLink blocks old wrong-audit cloud lists but allows a confirmed correction in " + preset, {
+    skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+  }, async t => {
     const pc = await setup(t);
     const phone = await setup(t, { isMobile: true, hasTouch: true, userAgent: "Test iPhone" });
-    const prompts = [];
-    for (const d of [pc, phone]) {
-      if (await d.id("cloudPreset").inputValue() !== preset) await d.id("cloudPreset").selectOption(preset);
-      await d.page.waitForFunction(key => activeCloudPresetKey === key && !auditWritePending, preset);
-      d.page.on("dialog", dialog => { if (dialog.type() === "confirm") prompts.push(dialog.message()); });
+    const db = require("./mock-cloud.cjs").mockCloud("0000");
+    for (const device of [pc, phone]) {
+      device.cloud.handler = db.handle;
+      await device.id("cloudPreset").selectOption(preset);
     }
-    const upload = async code => {
-      await pc.id("occupiedFileInput").setInputFiles({
-        name, mimeType: "text/csv", buffer: Buffer.from("Unit Number,Size\n" + code + ",12\n")
-      });
-      await pc.page.waitForFunction(code => occupiedMaster.codes[0] === code && !auditWritePending, code);
-      assert.match(pc.cloud.lastConfirmation, warning);
-    };
-    const transfer = async (device, cancel) => {
-      prompts.length = 0;
-      device.cloud.cancel = cancel;
-      await device.click(device === pc ? "sendListBtn" : "loadListBtn");
-      assert.equal(prompts.length, 1);
-      assert.match(prompts[0], warning);
-      assert.ok(prompts[0].includes(name.toUpperCase()));
-    };
+    await uploadSiteLink(pc, valid + "_July.csv", "D10101");
+    await pc.click("sendListBtn");
+    await phone.click("loadListBtn");
     await phone.expand("containerEntryDetails");
     await phone.id("notesInput").fill("Seal checked");
     await phone.add("D10101");
-    const original = await phone.page.evaluate(() => entries);
-    await upload("D10101");
-    await transfer(pc, true);
-    assert.equal(pc.cloud.row, null);
-    await transfer(pc, false);
-    const sent = structuredClone(pc.cloud.row);
-    assert.equal(sent.payload.auditPreset, preset);
-    phone.cloud.row = structuredClone(sent);
-    await transfer(phone, true);
-    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), []);
-    await transfer(phone, false);
-    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10101"]);
-    await upload("D10102");
-    await transfer(pc, true);
-    assert.match(prompts[0], /Replace the .*inventory list in the cloud/);
-    assert.deepEqual(pc.cloud.row, sent);
-    await transfer(pc, false);
-    assert.deepEqual(pc.cloud.row.payload.occupiedMaster.codes, ["D10102"]);
-    phone.cloud.row = structuredClone(pc.cloud.row);
-    await transfer(phone, true);
-    assert.deepEqual(await phone.page.evaluate(() => occupiedMaster.codes), ["D10101"]);
-    assert.deepEqual(await phone.page.evaluate(() => entries), original);
-    assert.deepEqual(phone.cloud.row, pc.cloud.row);
+    await phone.click("saveCloudBtn");
+    const progressKey = key + "_FULL_AUDIT";
+    const progress = structuredClone(db.secure.get(progressKey));
+    const original = await auditSnapshot(phone);
+    assert.deepEqual(original.occupiedMaster.codes, ["D10101"]);
+    assert.deepEqual(progress.payload.entries, original.entries);
+    const master = {
+      fileName: "Tampa - " + invalid + " Units.xlsx", importedAt: "2026-07-01T14:00:00.000Z", codes: ["D22222"],
+      items: [{ code: "D22222", type: "12 ft", rawType: "12" }], rawRows: [["Unit", "Size"], ["D22222", 12]]
+    };
+    // Simulate the wrong file already present in the correct slot before the fix.
+    const old = { sync_key: key, updated_at: master.importedAt,
+      payload: { appVersion: 4, syncType: "monthlyOccupiedList", occupiedMaster: master } };
+    for (const metadata of [{ listVersion: 1, auditPreset: preset }, {}]) {
+      const row = { ...old, payload: { ...old.payload, ...metadata } };
+      db.secure.set(key, structuredClone(row));
+      // An older server sends the entire row, even for a conflicting filename.
+      phone.cloud.handler = null;
+      phone.cloud.row = structuredClone(row);
+      phone.cloud.lastConfirmation = "";
+      await phone.click("loadListBtn");
+      assertWrongAudit(await phone.id("listTransferStatus").textContent());
+      assert.equal(phone.cloud.lastConfirmation, "", "a wrong list cannot be confirmed");
+      assert.deepEqual(await auditSnapshot(phone), original);
+      assert.deepEqual(db.secure.get(key), row);
+    }
+    phone.cloud.handler = db.handle;
+    await phone.click("loadListBtn");
+    assertWrongAudit(await phone.id("listTransferStatus").textContent());
+    assert.deepEqual(await auditSnapshot(phone), original);
+
+    await uploadSiteLink(pc, valid + "-Updated.csv", "D10102");
+    pc.cloud.cancel = true;
+    await pc.click("sendListBtn");
+    assert.match(pc.cloud.lastConfirmation, /replace/i);
+    assert.deepEqual(db.secure.get(key), old);
+    pc.cloud.cancel = false;
+    await pc.click("sendListBtn");
+    assert.equal(db.secure.get(key).payload.auditPreset, preset);
+    assert.deepEqual(db.secure.get(key).payload.occupiedMaster.codes, ["D10102"]);
+    await phone.click("loadListBtn");
+    const corrected = await auditSnapshot(phone);
+    assert.deepEqual(corrected.occupiedMaster.codes, ["D10102"]);
+    assert.deepEqual(corrected.entries, original.entries);
+    assert.deepEqual(db.secure.get(progressKey), progress);
+    const recovery = await phone.page.evaluate(() => {
+      const copies = inventoryStorage.getRecoveryCopies(activeCloudPresetKey);
+      return inventoryStorage.readRecoveryCopy(activeCloudPresetKey, copies[0].id);
+    });
+    assert.deepEqual(recovery.occupiedMaster, original.occupiedMaster);
+    assert.deepEqual(recovery.entries, original.entries);
   });
 }
 

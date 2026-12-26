@@ -2279,7 +2279,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v124</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v125</span>
       </div>
     </header>
 
@@ -2291,6 +2291,7 @@
       </div>
     </div>
     <div id="workNotice" class="status info" role="status" hidden></div>
+    <div id="blockedListNotice" class="status warning" role="alert" hidden></div>
     <div id="updateBanner" class="update-banner" role="status" hidden>
       <span>NEW APP VERSION READY. SAVED AUDIT DATA WILL STAY ON THIS DEVICE.</span>
       <button id="applyUpdateBtn" type="button">Apply Update</button>
@@ -3737,6 +3738,7 @@
 
       const cleanItems = [...itemMap.values()].sort((a, b) => a.code.localeCompare(b.code));
       return {
+        ...inventoryListMetadata(parsed),
         fileName: normalizeUpperText(parsed.fileName || ""),
         importedAt: parsed.importedAt || "",
         codes: cleanItems.map(item => item.code),
@@ -3749,11 +3751,16 @@
     const pendingListMigrations = new WeakSet();
 
     function loadOccupiedMaster(presetKey = selectedCloudPresetKey()) {
-      const saved = firstAuditValue(presetKey, [occupiedMasterStorageKey(presetKey), ...legacyKeysForPreset(presetKey, [MONTHLY_OCCUPIED_KEY])]);
+      const saved = firstAuditValue(presetKey, [occupiedMasterStorageKey(presetKey)]);
       if (saved === null) return emptyOccupiedMaster();
       try {
         const source = JSON.parse(saved);
         if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("Invalid list");
+        // Never compare against a misplaced list or migrate its contents on a scan.
+        // Keep the original in storage and in local recovery copies, even on replacement.
+        if (inventoryListConflict(source, presetKey)) {
+          return { ...emptyOccupiedMaster(), blockedListArchive: source.blockedListArchive || source };
+        }
         const parsed = withoutLegacyPlaceholders(source);
         const reportDamage = () => flagDamagedAudit(presetKey, "Incomplete inventory list");
         for (const key of ["items", "codes", "rawRows"]) {
@@ -3931,11 +3938,30 @@
         [auditStorageKey(FINAL_EXPORT_SIGNATURE_KEY_PREFIX, presetKey), FINAL_EXPORT_SIGNATURE_KEY],
         [sessionNameStorageKey(presetKey), SESSION_KEY],
         [employeeInitialsStorageKey(presetKey), INITIALS_KEY],
-        [occupiedMasterStorageKey(presetKey), MONTHLY_OCCUPIED_KEY]
+        [occupiedMasterStorageKey(presetKey)]
       ];
       const values = Object.fromEntries(candidates.map(([key, ...olderKeys]) => [
         key, firstLocalStorageValue([key, ...legacyKeysForPreset(presetKey, olderKeys)])
       ]));
+      // The original pre-split list belonged to neither preset reliably.
+      // Never activate an unmarked shared document by default. Preserve the
+      // original localStorage key as well as a copy during first migration.
+      const listKey = occupiedMasterStorageKey(presetKey);
+      if (presetKey === "tampa" && values[listKey] === null) {
+        const shared = localStorage.getItem(MONTHLY_OCCUPIED_KEY);
+        if (shared !== null) {
+          values[listKey] = shared;
+          try {
+            const source = JSON.parse(shared);
+            if ((source?.codes?.length || source?.items?.length || source?.rawRows?.length) &&
+                !inventoryListConflict(source, "tampa") && !inventoryListConflict(source, "tampa_vacant")) {
+              values[listKey] = JSON.stringify({ ...emptyOccupiedMaster(), blockedListArchive: { unassignedLegacy: true, source } });
+            }
+          } catch {
+            // Pass malformed data through to the existing device repair flow.
+          }
+        }
+      }
       const recoveries = [];
       const rawBackup = firstLocalStorageValue([recoveryStorageKey(presetKey)]);
       if (rawBackup) {
@@ -4223,6 +4249,7 @@
 
     async function replaceOccupiedMaster(next, reason) {
       const presetKey = selectedCloudPresetKey();
+      requireMatchingList(next, presetKey);
       const beforeRestore = prepareRecoverySnapshot(reason, presetKey);
       if (!beforeRestore) return false;
       const previous = occupiedMaster;
@@ -4728,8 +4755,6 @@
         "Expected containers   " + occupiedMaster.codes.length + " → " + data.occupiedMaster.codes.length
       ];
       if (!data.entries) {
-        const hint = siteLinkAuditHint(data.occupiedMaster.fileName, settings.key);
-        if (hint) details.unshift(hint, "");
         if (data.listNotice) details.push(data.listNotice);
         details.push(data.occupiedMaster.fileName, "",
           "Replace only the inventory list? All " + entries.length + " active scans, " + deletedEntries.length +
@@ -7083,6 +7108,8 @@
 
     async function exportXlsx(finalLock) {
       if (guardActiveWork(setAuditExportStatus)) return;
+      const conflict = inventoryListConflict(occupiedMaster, selectedCloudPresetKey());
+      if (conflict) return setAuditExportStatus(conflict, "error");
       if (cloudActionInProgress || localRecoveryWorking || finishClearInProgress) {
         setAuditExportStatus("Wait for cloud sync or recovery to finish first.", "warning");
         return;
@@ -7645,6 +7672,20 @@
     }
 
     function dataFromJsonBackup(data, options) {
+      // A local backup may contain an inert copy of an old, misplaced file.
+      // Only the empty list can be restored with that archive attached.
+      const master = data?.occupiedMaster;
+      const presetKey = selectedCloudPresetKey();
+      if (master?.blockedListArchive && !data.transferType && !master.codes?.length && !master.items?.length &&
+          !master.rawRows?.length && !master.fileName && !master.importedAt && !master.auditPreset) {
+        if (data.auditPreset !== undefined && data.auditPreset !== presetKey) throw new Error(blockedListMessage(presetKey));
+      } else {
+        requireMatchingList(master, presetKey);
+      }
+      if ((data?.recoveryPresetKey !== undefined && data.recoveryPresetKey !== presetKey) ||
+          (data?.backupType !== PORTABLE_BACKUP_TYPE && data?.auditPreset !== undefined && data.auditPreset !== presetKey)) {
+        throw new Error(blockedListMessage(presetKey));
+      }
       if (data?.backupType === PORTABLE_BACKUP_TYPE) {
         validatePortableAuditBackup(data, options);
         return {
@@ -7663,9 +7704,6 @@
       }
 
       if (data.transferType === "monthlyOccupiedSetup") {
-        if (data.auditPreset !== undefined && data.auditPreset !== selectedCloudPresetKey()) {
-          throw new Error("Choose a list for the selected branch and audit type.");
-        }
         if (data.backupType !== undefined || data.backupFormatVersion !== undefined ||
             data.entries !== undefined || data.deletedEntries !== undefined) {
           throw new Error("This file mixes a list transfer with an audit backup. Choose a list-only transfer.");
@@ -8058,25 +8096,68 @@
       });
     }
 
-    function siteLinkAuditHint(fileName, presetKey, sheets = [], mappings = []) {
-      // A re-export can have a generic file name but still name its original
-      // SiteLink report above the column headers. Never infer from unit data.
-      const names = [fileName];
-      sheets.forEach((rows, index) => {
-        const first = rows[0];
-        if (mappings[index]?.rowIndex > 0 && normalizeUpperText(first?.[0]).trim() === "UPLOADED FILE") {
-          names.push(first[1]);
+    function inventoryListMetadata(source) {
+      return {
+        ...(source.auditPreset !== undefined ? { auditPreset: source.auditPreset } : {}),
+        ...(source.sourceFileName ? { sourceFileName: source.sourceFileName } : {}),
+        ...(source.blockedListArchive ? { blockedListArchive: source.blockedListArchive } : {})
+      };
+    }
+
+    function blockedListMessage(presetKey) {
+      const other = presetKey === "tampa" ? "Vacant" : "Occupied";
+      return "Blocked for " + CLOUD_PRESETS[presetKey].label + ". The file is marked " + other +
+        " or has conflicting audit labels. Choose a file for the selected audit only. Your scans are unchanged.";
+    }
+
+    function inventoryListConflict(master, presetKey) {
+      if (!master) return "";
+      if (master.blockedListArchive?.unassignedLegacy) {
+        return "An older shared list is blocked because it has no Vacant or Occupied label. Your scans are unchanged.";
+      }
+      if (master.blockedListArchive || (master.auditPreset !== undefined && master.auditPreset !== presetKey)) {
+        return blockedListMessage(presetKey);
+      }
+      // Only inspect document labels, never unit values, customer names or notes.
+      // Older reports store the original file and sheet names in the cover rows.
+      // Keep the same rules as inventory-cloud, including names uppercased by older apps.
+      const opposite = presetKey === "tampa" ? /\b(?:tampa|sitelink)?vacant(?:units?)?(?:list|audit|inventory)?\b/i
+        : /\b(?:tampa|sitelink)?occupied(?:units?)?(?:list|audit|inventory)?\b/i;
+      const conflicts = name => typeof name === "string" && opposite.test(name
+        .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/[_0-9]/g, " "));
+      if (conflicts(master.fileName) || conflicts(master.sourceFileName)) return blockedListMessage(presetKey);
+      const rows = Array.isArray(master.rawRows) ? master.rawRows : [];
+      const blank = value => value == null || value === "";
+      let coverIndex = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+        if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) {
+          return blockedListMessage(presetKey);
         }
-      });
-      const titles = names.join("\n").replace(/[_-]+/g, " ");
-      const vacant = /\bvacant\b/i.test(titles);
-      const occupied = /\boccupied\b/i.test(titles);
-      if (vacant === occupied) return ""; // Both or neither is inconclusive.
-      const expected = vacant ? "tampa_vacant" : "tampa";
-      if (presetKey === expected) return "";
-      const label = vacant ? "Vacant Units" : "Occupied Units";
-      return "This file says " + label + ". You selected " + CLOUD_PRESETS[presetKey].label +
-        ". Cancel to check whether you need " + CLOUD_PRESETS[expected].label + ".";
+        if (i === coverIndex && row.slice(1).every(blank) && conflicts(row[0])) return blockedListMessage(presetKey);
+        if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
+            (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
+          if (conflicts(row[0])) return blockedListMessage(presetKey);
+          coverIndex = i + 1;
+        }
+      }
+      return "";
+    }
+
+    function requireMatchingList(master, presetKey = selectedCloudPresetKey()) {
+      const conflict = inventoryListConflict(master, presetKey);
+      if (conflict) throw new Error(conflict);
+    }
+
+    function workbookSourceFile(workbook, presetKey) {
+      const source = workbook.Sheets["Full Uploaded Document"];
+      const original = source?.A1?.v === "UPLOADED FILE" ? source.B1?.v : "";
+      const report = workbook.Sheets["Final Report"];
+      const audit = report && Object.keys(report).filter(key => /^A\d+$/.test(key))
+        .map(key => report[key].v).find(value => /^Audit: /i.test(value));
+      requireMatchingList({ fileName: [...workbook.SheetNames, audit].join("\n"), sourceFileName: original }, presetKey);
+      return typeof original === "string" ? original : "";
     }
 
     function readSiteLinkWorkbook(workbook, sheets, sourceSheets, rawRows) {
@@ -8137,6 +8218,7 @@
       const presetKey = selectedCloudPresetKey();
       const previousMaster = occupiedMaster;
       try {
+        requireMatchingList({ fileName: file.name }, presetKey);
         if (!inventoryXlsxReader && file.name.toLowerCase().endsWith(".xlsx")) {
           throw new Error("XLSX library is not loaded. Check internet connection, then reopen the app.");
         }
@@ -8145,6 +8227,7 @@
         const sourceSheets = [];
         const rawRows = [];
         let reportSource = false;
+        let sourceFileName = "";
         const name = file.name.toLowerCase();
         if (name.endsWith(".csv")) {
           const rows = parseCsv(await readFileAsText(file));
@@ -8153,11 +8236,15 @@
         } else if (name.endsWith(".xlsx")) {
           const buffer = await readFileAsArrayBuffer(file);
           const workbook = inventoryXlsxReader.read(buffer, { type: "array" });
+          sourceFileName = workbookSourceFile(workbook, presetKey);
           reportSource = readSiteLinkWorkbook(workbook, sheets, sourceSheets, rawRows);
         } else {
           throw new Error("Choose an XLSX or CSV file.");
         }
         if (request !== occupiedImportRequest || presetKey !== selectedCloudPresetKey()) return;
+        const documentInfo = { fileName: normalizeUpperText(file.name), auditPreset: presetKey,
+          ...(sourceFileName ? { sourceFileName } : {}), rawRows };
+        requireMatchingList(documentInfo, presetKey);
         const mappings = sheets.map(findOccupiedColumns);
         for (let n = 0; n < sheets.length; n++) {
           const detected = mappings[n];
@@ -8196,10 +8283,9 @@
           }
         });
         const sample = items.slice(0, 4).map(item => item.code + (item.type ? " (" + item.type + ")" : "")).join(", ");
-        const hint = siteLinkAuditHint(file.name, presetKey, sheets, mappings);
         const message = [
-          hint,
           "Review inventory list for " + cloudSettings().label,
+          "Confirm this is the correct audit type and container count.",
           file.name + " · " + items.length + " unique containers",
           reportSource ? "Using only Full Uploaded Document. Previous scans, photos and deletions are excluded." : "",
           sample + (items.length > 4 ? " …" : ""),
@@ -8209,8 +8295,7 @@
           "All " + entries.length + " current scans will be kept. Load this list?"
         ].filter(Boolean).join("\n\n");
         if (!confirm(message)) {
-          setAuditDocumentStatus("Upload canceled. Your list and scans are unchanged." +
-            (hint ? " Check the branch and audit type at the top before uploading again." : ""), "info");
+          setAuditDocumentStatus("Upload canceled. Your list and scans are unchanged.", "info");
           (occupiedMaster.codes.length ? changeListBtn : chooseOccupiedFileBtn).focus();
           return;
         }
@@ -8218,11 +8303,10 @@
         if (occupiedMaster !== previousMaster) throw new Error("The inventory list changed. Choose the file again.");
         if (guardActiveWork(setAuditDocumentStatus) || requireUnlocked("replace the uploaded document", setAuditDocumentStatus)) return;
         const nextMaster = {
-          fileName: normalizeUpperText(file.name),
+          ...documentInfo,
           importedAt: new Date().toISOString(),
           codes: items.map(item => item.code),
-          items,
-          rawRows
+          items
         };
         if (!await replaceOccupiedMaster(nextMaster, "BEFORE UPLOADED DOCUMENT REPLACEMENT")) {
           throw new Error("The document was read, but this device could not safely save it.");
@@ -8668,6 +8752,10 @@
     async function transferInventoryList(sending) {
       if (cloudActionInProgress || !cloudReplacementReady(showListStatus)) return;
       const settings = requireCloudSettings();
+      if (settings && sending) {
+        const conflict = inventoryListConflict(occupiedMaster, settings.key);
+        if (conflict) return showListStatus(conflict, "error");
+      }
       if (!settings || (sending && !occupiedMaster.codes.length)) return;
       const pin = requestCloudPin(sending ? "send the inventory list" : "load the inventory list", showListStatus);
       if (!pin) return;
@@ -8676,12 +8764,23 @@
       showListStatus("Checking the " + settings.label + " inventory list…", "info");
       try {
         // Read before sending so the user sees exactly which list would be replaced.
-        const { rows } = await cloudFunctionRequest(settings, pin, { action: "load", syncKeys: [settings.syncName] });
+        const { rows, blockedAuditList } = await cloudFunctionRequest(settings, pin, { action: "load", syncKeys: [settings.syncName] });
         if (!cloudLoadStillCurrent(snapshot, showListStatus)) return;
         if (rows.length > 1 || (rows.length && !rows[0])) throw new Error("Unexpected cloud list response.");
-        const row = rows[0];
-        const data = row ? validatedCloudData(row, settings, settings.syncName) : null;
+        if (blockedAuditList && (rows.length || blockedAuditList.sync_key !== settings.syncName ||
+            !isCloudRevisionTime(blockedAuditList.updated_at))) throw new Error("Could not verify the blocked list revision.");
+        const row = blockedAuditList || rows[0];
+        // Older servers can return the misplaced file itself. Use only its verified
+        // revision for a confirmed correction. Never load it into this audit.
+        const blocked = blockedAuditList || (row?.sync_key === settings.syncName && isCloudRevisionTime(row.updated_at) &&
+          inventoryListConflict(row.payload?.occupiedMaster, settings.key));
+        const data = row && !blocked ? validatedCloudData(row, settings, settings.syncName) : null;
         if (!sending) {
+          if (blocked) {
+            latestCloudList = null;
+            return showListStatus(blockedListMessage(settings.key) +
+              " On the computer, send the correct list with Send List to Phone. Then try again here.", "error");
+          }
           if (!row) {
             latestCloudList = null;
             return showListStatus("No inventory list has been sent for " + settings.label + ". Send it from your computer first.", "info");
@@ -8695,22 +8794,21 @@
         }
 
         const master = occupiedMaster;
+        requireMatchingList(master, settings.key);
         validateInventoryMaster(master);
         const payload = { syncType: "monthlyOccupiedList", listVersion: 1, auditPreset: settings.key, occupiedMaster: master };
         if (new TextEncoder().encode(JSON.stringify(payload)).length > CLOUD_MAX_PAYLOAD_BYTES) {
           return showListStatus("This list is too large. Export a smaller SiteLink file with the container numbers and sizes.", "warning");
         }
-        const hint = siteLinkAuditHint(master.fileName, settings.key);
-        if (row || hint) {
-          const question = row
-            ? "Replace the " + settings.label + " inventory list in the cloud?\n\n" +
-              "Cloud: " + data.occupiedMaster.fileName + " · " + data.occupiedMaster.codes.length + " containers · " +
-              formatLocalTime(row.updated_at) + (data.listNotice ? "\n" + data.listNotice : "")
-            : "Send this list for " + settings.label + "?";
-          if (!confirm((hint ? hint + "\n\n" : "") + question +
+        if (row) {
+          const question = "Replace the " + settings.label + " inventory list in the cloud?\n\n" +
+            (blocked ? "The previous list was blocked because the audit types conflict. Sent " + formatLocalTime(row.updated_at)
+              : "Cloud: " + data.occupiedMaster.fileName + " · " + data.occupiedMaster.codes.length + " containers · " +
+              formatLocalTime(row.updated_at) + (data.listNotice ? "\n" + data.listNotice : ""));
+          if (!confirm(question +
               "\nThis device: " + master.fileName + " · " + master.codes.length +
               " containers\n\nSaved audit progress will stay unchanged.")) {
-            return showListStatus(row ? "Send canceled. The cloud list was kept." : "Send canceled. No list was sent.", "info");
+            return showListStatus("Send canceled. The cloud list was kept.", "info");
           }
         }
         if (!cloudLoadStillCurrent(snapshot, showListStatus)) return;
@@ -8837,6 +8935,7 @@
     function buildCloudPayload() {
       return {
         ...buildFullAuditBackup(),
+        occupiedMaster: occupiedMaster.blockedListArchive ? emptyOccupiedMaster() : occupiedMaster,
         syncType: "fullAuditBackup",
         cloudSavedAt: new Date().toISOString(),
         auditPreset: activeCloudPresetKey,
@@ -8889,6 +8988,8 @@
 
     async function saveAllToCloud(event) {
       if (cloudActionInProgress || !cloudWorkReady(setCloudStatus)) return;
+      const conflict = inventoryListConflict(occupiedMaster, selectedCloudPresetKey());
+      if (conflict) return setCloudStatus(conflict + " Load the correct list before saving to the cloud.", "error", true);
       const saveButton = event?.currentTarget;
       const issue = inspectionIssue();
       if (issue) return setCloudStatus(issue, "error", true);
@@ -9079,6 +9180,7 @@
           (source.auditPreset !== undefined && source.auditPreset !== settings.key)) {
         throw new Error("Could not verify the selected cloud audit and its save time");
       }
+      requireMatchingList(source.occupiedMaster, settings.key);
       if (expectedKey === settings.syncName) {
         const master = source.occupiedMaster;
         if ("editLocked" in source || "entries" in source || "deletedEntries" in source) {
@@ -9303,6 +9405,11 @@
     }
 
     function renderOccupiedAudit() {
+      const notice = document.getElementById("blockedListNotice");
+      notice.hidden = !occupiedMaster.blockedListArchive;
+      notice.textContent = notice.hidden ? "" : inventoryListConflict(occupiedMaster, selectedCloudPresetKey()) +
+        " The old list is saved separately on this device and excluded from counts. " +
+        (phoneView ? "In Audit Setup, get the corrected list from your computer." : "In Audit Setup, choose the correct SiteLink file.");
       const comparison = occupiedComparison();
       latestAuditComparison = comparison;
       auditDiscrepancyRows = null;
@@ -9539,7 +9646,7 @@
 
     function loadTransferOccupiedMaster(source) {
       if (!source?.items?.length && !source?.codes?.length && !source?.rawRows?.length &&
-          !source?.fileName && !source?.importedAt) return emptyOccupiedMaster();
+          !source?.fileName && !source?.importedAt) return { ...emptyOccupiedMaster(), ...inventoryListMetadata(source || {}) };
       const rawItems = Array.isArray(source.items) ? source.items : [];
       let items = rawItems.map(item => ({
         code: normalizeCode(item.code || item.unitName || item["UnitName"] || ""),
@@ -9559,6 +9666,7 @@
       const cleanItems = [...itemMap.values()].sort((a, b) => a.code.localeCompare(b.code));
 
       return {
+        ...inventoryListMetadata(source),
         fileName: normalizeUpperText(source.fileName || "UPLOADED DOCUMENT TRANSFER FILE"),
         importedAt: source.importedAt || new Date().toISOString(),
         codes: cleanItems.map(item => item.code),
@@ -9778,12 +9886,14 @@
 
     async function readImportFile(file) {
       const name = file.name.toLowerCase();
+      const presetKey = selectedCloudPresetKey();
       const spreadsheet = name.endsWith(".xlsx") || name.endsWith(".csv");
       if (spreadsheet !== entriesOnlyImport) {
         throw new Error(spreadsheet ? "Excel and CSV cannot restore a full audit. Choose a JSON backup or use Import Entries Only." :
           "Use Full Backup Restore for JSON files.");
       }
 
+      if (spreadsheet) requireMatchingList({ fileName: file.name }, presetKey);
       if (name.endsWith(".csv")) {
         const text = await readFileAsText(file);
         return { ...dataFromCsvRows(parseCsv(text)), entriesOnly: true };
@@ -9795,10 +9905,12 @@
         }
         const buffer = await readFileAsArrayBuffer(file);
         const workbook = inventoryXlsxReader.read(buffer, { type: "array" });
+        workbookSourceFile(workbook, presetKey);
         return { ...dataFromWorkbook(workbook), entriesOnly: true };
       }
 
       const raw = JSON.parse(await readFileAsText(file));
+      if (raw?.auditPreset === undefined) requireMatchingList({ fileName: file.name }, presetKey);
       if (raw?.backupType === PORTABLE_BACKUP_TYPE || raw?.transferType === "monthlyOccupiedSetup") {
         return dataFromJsonBackup(raw);
       }
@@ -11298,7 +11410,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v124 · " + label;
+      offlineBadge.textContent = "v125 · " + label;
       offlineBadge.className = "badge " + state;
     }
 

@@ -23,7 +23,9 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
 
-Before uploading, sending or loading a list, check the audit type, file name, date and count. If the file name says Vacant and the selected audit is Occupied, or vice versa, the app warns you. Cancel and check the source file. The app cannot tell which audit a generic file name belongs to.
+Choose the same audit on both devices. The app blocks files marked for the opposite audit, including files that name both types. It checks file names, sheet names, report labels and saved audit types. If SiteLink supplies a generic file with no audit label, verify its type and count before accepting it. New lists keep the confirmed audit type.
+
+If an older list is blocked, keep your scans and leave both clear controls alone. In **Audit Setup** on the computer, choose the correct SiteLink file, check the count and select **Send List to Phone**. Confirm replacement of the blocked list. On the phone, select the same audit and use **Get List from Computer** or **Update List from Computer**. Only the reference list changes. The app keeps a recovery copy on the device and archives a blocked cloud list before correcting it. A blocked list stays out of comparisons, exports and cloud saves.
 
 The company uses `000008`, `000012` and `000016` when no truck container number is assigned. The app skips every occurrence of these placeholders in the unit column and counts each actual container once. It matches numbers such as `D12345*` to `D12345`. The **Full Uploaded Document** sheet keeps the original rows and markings.
 

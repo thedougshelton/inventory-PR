@@ -93,16 +93,62 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function prPreset(syncKey: string): string {
+  return syncKey.startsWith("TAMPA_VACANT_UNIT_AUDIT") ? "tampa_vacant" : "tampa";
+}
+
+function matchesPrAudit(syncKey: string, payload: unknown): boolean {
+  if (!ALLOWED_SYNC_KEYS.has(syncKey) || !isRecord(payload)) return false;
+  const preset = prPreset(syncKey);
+  // Legacy clients can omit the preset. A supplied preset must match the slot.
+  if (payload.auditPreset !== undefined && payload.auditPreset !== preset) return false;
+  const master = payload.occupiedMaster;
+  if (!isRecord(master)) return true;
+  // Quarantined copies are for device recovery only.
+  if ("blockedListArchive" in master) return false;
+  if (master.auditPreset !== undefined && master.auditPreset !== preset) return false;
+
+  // Only explicit file metadata identifies the list. A unit, a note or the
+  // user's session name can legitimately mention the other audit.
+  // Earlier clients uppercased file names, including common compound titles.
+  const opposite = preset === "tampa_vacant"
+    ? /\b(?:tampa|sitelink)?occupied(?:units?)?(?:list|audit|inventory)?\b/i
+    : /\b(?:tampa|sitelink)?vacant(?:units?)?(?:list|audit|inventory)?\b/i;
+  const conflicts = (name: unknown): boolean => {
+    if (typeof name !== "string") return false;
+    const words = name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+      .replace(/[_0-9]/g, " ");
+    return opposite.test(words);
+  };
+  if (conflicts(master.fileName) || conflicts(master.sourceFileName)) return false;
+  const rows = master.rawRows;
+  if (!Array.isArray(rows)) return true;
+  // Workbook imports prefix each sheet with its title on a separate row.
+  // Further titles must be preceded by an empty row, as in a round-trip export.
+  const blank = (value: unknown) => value == null || value === "";
+  let coverIndex = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+    if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) return false;
+    if (i === coverIndex && row.slice(1).every(blank) && conflicts(row[0])) return false;
+    if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
+        (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
+      if (conflicts(row[0])) return false;
+      coverIndex = i + 1;
+    }
+  }
+  return true;
+}
+
 function listContainerCount(syncKey: string, payload: unknown): number {
   if (!LIST_SYNC_KEYS.has(syncKey) || !isRecord(payload) || !isRecord(payload.occupiedMaster)) return 0;
-  const preset = syncKey === "TAMPA_MONTHLY_AUDIT" ? "tampa" : "tampa_vacant";
   // Older list uploads had no version or preset. Never accept a full audit here.
   if ("entries" in payload || "deletedEntries" in payload || "editLocked" in payload ||
       "entries" in payload.occupiedMaster || "deletedEntries" in payload.occupiedMaster ||
       (payload.syncType !== undefined && payload.syncType !== "monthlyOccupiedList") ||
-      (payload.auditPreset !== undefined && payload.auditPreset !== preset) ||
       (payload.listVersion !== undefined && (payload.listVersion !== 1 ||
-        payload.auditPreset !== preset || payload.syncType !== "monthlyOccupiedList"))) return 0;
+        payload.auditPreset === undefined || payload.syncType !== "monthlyOccupiedList"))) return 0;
   const codes = payload.occupiedMaster.codes;
   if (!Array.isArray(codes) || !codes.every(code => typeof code === "string" && /^[A-Z0-9]{6}$/.test(code)) ||
       new Set(codes).size !== codes.length) return 0;
@@ -208,7 +254,7 @@ Deno.serve(async request => {
       const { data, error } = await supabase.from("inventory_pr_secure_cloud")
         .select("updated_at,payload").eq("sync_key", syncKey).maybeSingle();
       if (error) throw error;
-      const count = listContainerCount(syncKey, data?.payload);
+      const count = matchesPrAudit(syncKey, data?.payload) ? listContainerCount(syncKey, data?.payload) : 0;
       return jsonResponse(origin, 200, {
         list: data && count ? { sync_key: syncKey, updated_at: data.updated_at, count } : null,
       });
@@ -279,7 +325,7 @@ Deno.serve(async request => {
 
     if (action === "save") {
       const record = body.record || {};
-      const syncKey = String(record.sync_key || "");
+      const syncKey = record.sync_key;
       if (!ALLOWED_SYNC_KEYS.has(syncKey)) return jsonResponse(origin, 400, { error: "Invalid audit cloud slot." });
       if (!record.payload || typeof record.payload !== "object" || Array.isArray(record.payload)) {
         return jsonResponse(origin, 400, { error: "Audit payload is missing or invalid." });
@@ -290,6 +336,12 @@ Deno.serve(async request => {
       }
       const payloadBytes = new TextEncoder().encode(JSON.stringify(record.payload)).length;
       if (payloadBytes > MAX_PAYLOAD_BYTES) return jsonResponse(origin, 413, { error: "Audit is too large for cloud save." });
+      if (!matchesPrAudit(syncKey, record.payload)) {
+        return jsonResponse(origin, 400, {
+          code: "AUDIT_TYPE_MISMATCH",
+          error: "The audit or list does not match the selected audit type. Check Vacant or Occupied. No cloud data was changed.",
+        });
+      }
       const isList = LIST_SYNC_KEYS.has(syncKey);
       if (isList && !listContainerCount(syncKey, record.payload)) {
         return jsonResponse(origin, 400, { error: "Expected a valid inventory list for this audit." });
@@ -317,12 +369,27 @@ Deno.serve(async request => {
       }
 
       const suppliedRevision = isList && typeof body.expectedUpdatedAt === "string";
-      if (((isFullAudit && current) || suppliedRevision) && expectedUpdatedAt !== (current?.updated_at || "")) {
+      // Never let an older client blindly overwrite a list it could not see.
+      const blockedList = isList && current && !matchesPrAudit(syncKey, current.payload);
+      if (((isFullAudit && current) || suppliedRevision || blockedList) && expectedUpdatedAt !== (current?.updated_at || "")) {
         return jsonResponse(origin, 409, {
           error: "A newer cloud version exists. Load it first or explicitly overwrite it.",
           code: "CLOUD_CONFLICT",
           current: current ? { sync_key: current.sync_key, updated_at: current.updated_at, updated_by: current.updated_by } : null,
         });
+      }
+
+      if (blockedList) {
+        // A confirmed correction must not destroy the old source document.
+        // Keep it outside the readable audit and rotation keys. If this write
+        // fails, stop before the conditional update of the active list.
+        const { error: archiveError } = await supabase.from("inventory_pr_secure_cloud").upsert({
+          sync_key: syncKey + "_BLOCKED_LIST_" + current.updated_at.replace(/\D/g, ""),
+          payload: current.payload,
+          updated_at: current.updated_at,
+          updated_by: current.updated_by || "",
+        }, { onConflict: "sync_key", ignoreDuplicates: true });
+        if (archiveError) throw archiveError;
       }
 
       if (isFullAudit && current) {
@@ -412,15 +479,33 @@ Deno.serve(async request => {
     }
 
     if (action === "load") {
-      const requested = Array.isArray(body.syncKeys) ? body.syncKeys.map(String) : [];
-      const syncKeys = [...new Set(requested)].filter(keyValue => ALLOWED_SYNC_KEYS.has(keyValue)).slice(0, 2);
-      if (!syncKeys.length) return jsonResponse(origin, 400, { error: "Invalid audit cloud slot." });
+      const syncKeys = Array.isArray(body.syncKeys) ? [...new Set<string>(body.syncKeys)] : [];
+      if (!syncKeys.length || syncKeys.some(key => !ALLOWED_SYNC_KEYS.has(key)) ||
+          syncKeys.some(key => prPreset(key) !== prPreset(syncKeys[0]))) {
+        return jsonResponse(origin, 400, { error: "Select the cloud slots for one audit type at a time." });
+      }
       const { data, error } = await supabase
         .from(cloudTable)
         .select("sync_key,payload,updated_at,updated_by")
         .in("sync_key", syncKeys);
       if (error) throw error;
-      return jsonResponse(origin, 200, { rows: data || [], ...watch });
+      // Withhold old mismatches from installed clients, but let a corrected
+      // list replace the exact revision after the user confirms on a new one.
+      const rows = [];
+      let blockedAuditList;
+      for (const row of data || []) {
+        if (matchesPrAudit(row.sync_key, row.payload)) {
+          rows.push(row);
+        } else if (LIST_SYNC_KEYS.has(row.sync_key)) {
+          blockedAuditList = { sync_key: row.sync_key, updated_at: row.updated_at };
+        } else {
+          return jsonResponse(origin, 400, {
+            code: "AUDIT_TYPE_MISMATCH",
+            error: "This cloud audit has conflicting Vacant and Occupied information. Check Cloud Save History for a matching version. Your scans were kept.",
+          });
+        }
+      }
+      return jsonResponse(origin, 200, { rows, blockedAuditList, ...watch });
     }
 
     if (action === "history") {
@@ -455,6 +540,12 @@ Deno.serve(async request => {
         .maybeSingle();
       if (revisionError) throw revisionError;
       if (!row) return jsonResponse(origin, 404, { error: "Cloud history version was not found." });
+      if (!matchesPrAudit(syncKey, row.payload)) {
+        return jsonResponse(origin, 400, {
+          code: "AUDIT_TYPE_MISMATCH",
+          error: "Blocked a cloud version with conflicting Vacant and Occupied information. Choose a matching version. Your scans were kept.",
+        });
+      }
       const { data: current, error: currentError } = await supabase
         .from("inventory_pr_secure_cloud")
         .select("updated_at")
