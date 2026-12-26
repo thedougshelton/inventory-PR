@@ -212,7 +212,8 @@ for (const [slot, preset, label, otherPreset, otherLabel] of [
     const master = {
       ...payload.occupiedMaster, fileName: "Tampa" + label + "Units.xlsx", auditPreset: preset,
       rawRows: [
-        ["SHEET: " + label + " Units"], ["Unit", "Notes"], ["D12345", otherLabel],
+        ["SHEET: " + label + " Units"], ["Notes", otherLabel + " Units"], ["Customer", otherLabel],
+        ["Unit", "Notes", otherLabel], ["D12345", otherLabel],
         ["UPLOADED FILE", otherLabel + ".xlsx"], ["SHEET: " + otherLabel], [],
         ["SHEET: " + otherLabel, "ordinary row with multiple cells"]
       ]
@@ -249,6 +250,10 @@ for (const [slot, preset, label, otherPreset, otherLabel] of [
       const otherSheet = [["SHEET: " + otherLabel + " Units"], ["Unit"], ["D12345"]];
       for (const rawRows of [
         cover, [["SHEET: FULL UPLOADED DOCUMENT"], ...cover], otherSheet,
+        [["SiteLink"], [otherLabel + " Units"], ["Unit", "Type"], ["D12345", 12]],
+        [["", otherLabel + " Units"], ["Unit ID", "Type"], ["D12345", 12]],
+        [[otherLabel + " Units", "Tampa"], ["Unit #"], ["D12345"]],
+        [...master.rawRows, [], ["SHEET: July"], ["SiteLink"], [otherLabel + " Units"], ["Unit"], ["D12345"]],
         [["Tampa " + otherLabel + " Units"], ["Unit", "Size"], ["D12345", 12]],
         [...master.rawRows, [], ...otherSheet],
         [...master.rawRows, ["", ""], ["SHEET: July", ""], ...cover]

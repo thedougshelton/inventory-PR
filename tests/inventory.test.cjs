@@ -2288,6 +2288,83 @@ test("resetting the phone after handoff leaves the computer, cloud list, scans a
   assert.deepEqual(await pcSnapshot(), saved);
 });
 
+test("a new audit after a phone reset uses today's date and carries the computer's custom name back with scans", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const pc = await setup(t, { viewport: { width: 1200, height: 850 } });
+  const phone = await setup(t, { ...require("playwright").devices["iPhone 15"] });
+  pc.cloud.handler = phone.cloud.handler = db.handle;
+  const reopen = async date => {
+    await phone.page.clock.setFixedTime(date);
+    await phone.page.reload();
+    await phone.page.waitForFunction(() => auditStorageReady);
+    await phone.expand("auditDocumentDetails");
+  };
+  await reopen(new Date(Date.now() - 7 * 86400000));
+  const previousName = await phone.id("sessionName").inputValue();
+  await phone.id("employeeInitials").fill("PH");
+  await phone.add("D10101");
+  await phone.expand("deviceResetDetails");
+  await phone.id("deviceResetConfirm").fill("CLEAR");
+  await phone.click("deviceResetBtn");
+  await reopen(new Date());
+  const today = await phone.page.evaluate(() => defaultSessionName().toUpperCase());
+  assert.notEqual(today, previousName);
+  assert.equal(await phone.id("sessionName").inputValue(), today);
+  assert.equal(await phone.id("employeeInitials").inputValue(), "PH");
+  await pc.id("sessionName").fill("WEST LOT");
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "Occupied.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await pc.click("sendListBtn");
+  phone.cloud.cancel = true;
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("sessionName").inputValue(), today);
+  phone.cloud.cancel = false;
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("sessionName").inputValue(), "WEST LOT");
+  await phone.add("D12345");
+  await phone.click("saveCloudBtn");
+  await pc.click("loadCloudCombinedBtn");
+  assert.deepEqual(await pc.codes(), ["D12345"]);
+  assert.equal(await pc.id("sessionName").inputValue(), "WEST LOT");
+  await phone.id("sessionName").fill("MANUAL NAME");
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("sessionName").inputValue(), "MANUAL NAME");
+  assert.deepEqual(await phone.codes(), ["D12345"]);
+});
+
+test("a phone cleared on v126 refreshes its old date only when accepting a fresh list", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const pc = await setup(t, { viewport: { width: 1200, height: 850 } });
+  const phone = await setup(t, { ...require("playwright").devices["iPhone 15"] });
+  pc.cloud.handler = phone.cloud.handler = db.handle;
+  const oldName = "TAMPA INVENTORY 1/2/2020";
+  await phone.id("sessionName").fill(oldName);
+  await phone.id("employeeInitials").fill("QA");
+  await pc.id("occupiedFileInput").setInputFiles({
+    name: "Occupied.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\nD12345,12\n")
+  });
+  await pc.page.waitForFunction(() => occupiedMaster.codes.length === 1 && !auditWritePending);
+  await pc.click("sendListBtn");
+  phone.cloud.cancel = true;
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("sessionName").inputValue(), oldName);
+  phone.cloud.cancel = false;
+  await phone.click("loadListBtn");
+  const today = await phone.page.evaluate(() => defaultSessionName().toUpperCase());
+  assert.equal(await phone.id("sessionName").inputValue(), today);
+  await phone.id("sessionName").fill(oldName);
+  await phone.add("D12345");
+  await phone.click("loadListBtn");
+  assert.equal(await phone.id("sessionName").inputValue(), oldName);
+  assert.deepEqual(await phone.codes(), ["D12345"]);
+});
+
 test("two browsers exchange scans, locked reports and prior versions through the local cloud handler", {
   skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
 }, async t => {
@@ -2660,6 +2737,41 @@ const auditSnapshot = device => device.page.evaluate(() => ({
   preset: activeCloudPresetKey, revision: inventoryStorage.getAuditRevision(activeCloudPresetKey),
   entries, deletedEntries, occupiedMaster, form: currentEntryForm(), count: listTotalMetric.textContent
 }));
+
+test("SiteLink checks report titles above the unit header in CSV and Excel, ignoring notes and customer data", async t => {
+  const pc = await setup(t);
+  for (const [preset, opposite] of [["tampa", "Vacant"], ["tampa_vacant", "Occupied"]]) {
+    await pc.id("cloudPreset").selectOption(preset);
+    const upload = async (rows, ext) => {
+      const buffer = ext === "csv" ? Buffer.from(rows.map(row => row.join(",")).join("\n")) :
+        Buffer.from(await pc.page.evaluate(rows => {
+          const book = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), "Sheet1");
+          return XLSX.write(book, { bookType: "xlsx", type: "base64" });
+        }, rows), "base64");
+      await pc.id("occupiedFileInput").setInputFiles({
+        name: "July." + ext, mimeType: ext === "csv" ? "text/csv" :
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer
+      });
+      await pc.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+    };
+    const title = opposite + " Units";
+    const table = [["Unit #", "Size", "Customer", opposite], ["D12222", 12, title, ""]];
+    for (const ext of ["csv", "xlsx"]) {
+      await upload([["SiteLink"], ["Notes", title], ["Tenant", title], ...table], ext);
+      const before = await auditSnapshot(pc);
+      assert.deepEqual(before.occupiedMaster.codes, ["D12222"]);
+      assert.equal(before.occupiedMaster.fileName, "JULY." + ext.toUpperCase());
+      for (const cover of [[["SiteLink"], [title]], [["", title]], [[title, "Tampa"]]]) {
+        pc.cloud.lastConfirmation = "";
+        await upload([...cover, ...table], ext);
+        assertWrongAudit(await pc.id("auditDocumentStatus").textContent());
+        assert.equal(pc.cloud.lastConfirmation, "");
+        assert.deepEqual(await auditSnapshot(pc), before);
+      }
+    }
+  }
+});
 
 test("SiteLink accepts generic names without inferring an audit from unit rows", async t => {
   const pc = await setup(t);

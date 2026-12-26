@@ -16,7 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
-  <script src="./inventory-storage.js?v=126"></script>
+  <script src="./inventory-storage.js?v=127"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -2285,7 +2285,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v126</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v127</span>
       </div>
     </header>
 
@@ -3402,6 +3402,10 @@
       return "Tampa Inventory " + (now.getMonth() + 1) + "/" + now.getDate() + "/" + now.getFullYear();
     }
 
+    function isDatedSessionName(name) {
+      return /^TAMPA INVENTORY \d{1,2}\/\d{1,2}\/\d{4}$/.test(name);
+    }
+
     function sessionNameStorageKey(presetKey = selectedCloudPresetKey()) {
       return SESSION_KEY_PREFIX + presetKey;
     }
@@ -3944,14 +3948,14 @@
       }
     }
 
-    function auditStoragePairs(presetKey, savedAt) {
+    function auditStoragePairs(presetKey, savedAt, resetSession = false) {
       const { sessionName: sessionValue, employeeInitials: initialsValue } = currentAuditForm();
       return [
         [auditStorageKey(STORAGE_KEY_PREFIX, presetKey), JSON.stringify(entries)],
         [auditStorageKey(DELETED_KEY_PREFIX, presetKey), JSON.stringify(deletedEntries)],
         [auditStorageKey(DUPE_KEY_PREFIX, presetKey), String(duplicateBlocks)],
         [auditStorageKey(NEXT_SEQUENCE_KEY_PREFIX, presetKey), String(nextSequence)],
-        [sessionNameStorageKey(presetKey), sessionValue],
+        [sessionNameStorageKey(presetKey), resetSession ? "" : sessionValue],
         [employeeInitialsStorageKey(presetKey), initialsValue],
         [auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey), savedAt],
         [auditStorageKey(EDIT_LOCKED_KEY_PREFIX, presetKey), editLocked ? "true" : "false"],
@@ -4242,7 +4246,7 @@
     async function saveEntries(presetKey = selectedCloudPresetKey(), options = {}) {
       if (!ensureCurrentAudit(presetKey)) return false;
       const nextLastSavedAt = options.updateLastSaved === false ? lastSavedAt : nextAuditSaveTime();
-      const pairs = auditStoragePairs(presetKey, nextLastSavedAt);
+      const pairs = auditStoragePairs(presetKey, nextLastSavedAt, options.resetSession);
       // Remember exactly which local draft was committed in the same transaction
       // as its entry. A crash before localStorage cleanup must not reoffer it.
       if (options.savedDraftId) pairs.push([SAVED_DRAFT_KEY_PREFIX + presetKey, options.savedDraftId]);
@@ -4261,6 +4265,7 @@
         newEntry: options.newEntry,
         resetCheckpoint: options.replaceAudit,
         beforeRestore: options.beforeRestore,
+        preserveRecoveryId: options.preserveRecoveryId,
         verifyRecovery: options.verifyRecovery,
         makeCheckpoint: () => buildRecoverySnapshot("AUTOMATIC DEVICE COPY", presetKey)
       }));
@@ -4280,15 +4285,18 @@
       return ok;
     }
 
-    async function replaceOccupiedMaster(next, reason) {
+    async function replaceOccupiedMaster(next, reason, sessionName = "") {
       const presetKey = selectedCloudPresetKey();
       requireMatchingList(next, presetKey);
       const beforeRestore = prepareRecoverySnapshot(reason, presetKey);
       if (!beforeRestore) return false;
       const previous = occupiedMaster;
+      const previousName = sessionNameInput.value;
+      if (sessionName) setSessionField(sessionName);
       occupiedMaster = next;
       if (await saveEntries(presetKey, { includeOccupiedMaster: true, beforeRestore })) return true;
       occupiedMaster = previous;
+      if (sessionName) setSessionField(previousName);
       return false;
     }
 
@@ -4789,8 +4797,9 @@
       ];
       if (!data.entries) {
         if (data.listNotice) details.push(data.listNotice);
+        if (data.sessionName) details.push("Session: " + data.sessionName);
         details.push(data.occupiedMaster.fileName, "",
-          "Replace only the inventory list? All " + entries.length + " active scans, " + deletedEntries.length +
+          (data.sessionName ? "Load this list and session name?" : "Replace only the inventory list?") + " All " + entries.length + " active scans, " + deletedEntries.length +
           " deleted entries, notes and " + auditPhotoCount() + " photos will stay on this device.");
       } else {
         const incoming = allImportedEntries(data);
@@ -6433,7 +6442,8 @@
         }
         const backup = prepareRecoverySnapshot("BEFORE DEVICE RESET", presetKey);
         if (!backup) return deviceResetMessage("Could not prepare a recovery copy. Your audit was kept.", "error");
-        if (input.value.trim() || notesInput.value.trim()) backup.entryDraft = entryFormValues();
+        // An unfinished camera scan also depends on the inspection fields.
+        if (scan || input.value.trim() || notesInput.value.trim()) backup.entryDraft = entryFormValues();
         if (scan) backup.scanDraft = scan;
         // Check that the same local restore path can read this copy before replacing anything.
         readDeviceRecovery(backup, presetKey, true);
@@ -6467,9 +6477,13 @@
       resetFinishConfirmation();
       finalExportSignature = "";
       editLocked = false;
-      if (deviceReset) occupiedMaster = emptyOccupiedMaster();
+      if (deviceReset) {
+        occupiedMaster = emptyOccupiedMaster();
+        // Leave the saved name blank so reopening next week uses that day's date.
+        setSessionField(normalizeUpperText(defaultSessionName()));
+      }
       const saveOk = await saveEntries(presetKey, {
-        replaceAudit: true, includeOccupiedMaster: Boolean(deviceReset), ...deviceReset
+        replaceAudit: true, includeOccupiedMaster: Boolean(deviceReset), resetSession: Boolean(deviceReset), ...deviceReset
       });
       if (!saveOk) restoreAuditState(snapshot);
       else {
@@ -7674,17 +7688,23 @@
           "DELETED ENTRIES: " + (recovery.deletedEntries || []).length + "\n\n" +
           "PHOTOS: " + allImportedEntries(data).filter(item => item.photoDataUrl || item.photoThumbDataUrl).length + "\n" +
           (recovery.entryDraft || recovery.scanDraft ? "INCLUDES UNFINISHED WORK ON THIS DEVICE.\n" : "") +
+          (recovery.scanDraft && !recovery.entryDraft ?
+            "This older scan has no saved inspection settings. Check size, condition and status before saving it.\n" : "") +
           (allImportedEntries(data).length ? "" : "WARNING: THIS COPY HAS NO SCANS.\n") +
           "REPLACES " + entries.length + " ACTIVE, " + deletedEntries.length + " DELETED AND " + auditPhotoCount() + " PHOTOS ON THIS DEVICE.\n" +
           "YOUR CURRENT AUDIT WILL BE SAVED AS A NEW RECOVERY COPY."
         );
         if (!ok) return;
         if (!isSameAudit() || requireUnlocked("restore a recovery copy")) return;
-        if (!await applyImportedData(data, "BEFORE RESTORING A RECOVERY COPY")) {
+        // Drafts are restored separately after the audit commits. A browser close
+        // or a storage failure between those writes must leave the source available.
+        const preserveRecoveryId = recovery.entryDraft || recovery.scanDraft ? selectedCopy.id : undefined;
+        if (!await applyImportedData(data, "BEFORE RESTORING A RECOVERY COPY", preserveRecoveryId)) {
           restoreFeedback = ["Could not restore this recovery copy. Your audit is unchanged.", "error"];
           return;
         }
         if (!await restoreDeviceDrafts(recovery, presetKey)) {
+          if (activeCloudPresetKey === presetKey) chosenRecoveryId = selectedCopy.id;
           restoreFeedback = ["Audit restored. Some unfinished work could not be saved. Keep the Before Device Reset copy and check device storage.", "warning"];
           return;
         }
@@ -8338,19 +8358,37 @@
       if (conflicts(master.fileName) || conflicts(master.sourceFileName)) return blockedListMessage(presetKey);
       const rows = Array.isArray(master.rawRows) ? master.rawRows : [];
       const blank = value => value == null || value === "";
+      // Allow a report title anywhere above the first SiteLink unit header.
+      const isTitle = (cell) => typeof cell === "string" && conflicts(cell) &&
+        /^(?:(?:sitelink|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*$/i
+          .test(cell.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z]+/g, " ").trim());
+      let pendingTitle = false;
+      let seenHeader = false;
       let coverIndex = 0;
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
-        if (!Array.isArray(row) || typeof row[0] !== "string") continue;
-        if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) {
-          return blockedListMessage(presetKey);
+        if (!Array.isArray(row)) continue;
+        if (typeof row[0] === "string") {
+          if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) {
+            return blockedListMessage(presetKey);
+          }
+          if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
+              (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
+            if (conflicts(row[0])) return blockedListMessage(presetKey);
+            coverIndex = i + 1;
+            pendingTitle = seenHeader = false;
+            continue;
+          }
         }
         if (i === coverIndex && row.slice(1).every(blank) && conflicts(row[0])) return blockedListMessage(presetKey);
-        if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
-            (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
-          if (conflicts(row[0])) return blockedListMessage(presetKey);
-          coverIndex = i + 1;
+        if (seenHeader || i - coverIndex >= 20) continue;
+        if (row.some((cell) => typeof cell === "string" && UNIT_HEADERS.has(cell.toUpperCase().replace(/[^A-Z0-9]/g, "")))) {
+          if (pendingTitle) return blockedListMessage(presetKey);
+          seenHeader = true;
+          continue;
         }
+        if (row.some((cell) => typeof cell === "string" && /^\s*(?:notes?|comments?|customer|tenant|remarks?)\b/i.test(cell))) continue;
+        if (row.some(isTitle)) pendingTitle = true;
       }
       return "";
     }
@@ -9009,6 +9047,8 @@
         requireMatchingList(master, settings.key);
         validateInventoryMaster(master);
         const payload = { syncType: "monthlyOccupiedList", listVersion: 1, auditPreset: settings.key, occupiedMaster: master };
+        const sessionName = currentSessionName();
+        if (!isDatedSessionName(sessionName)) payload.sessionName = sessionName;
         if (new TextEncoder().encode(JSON.stringify(payload)).length > CLOUD_MAX_PAYLOAD_BYTES) {
           return showListStatus("This list is too large. Export a smaller SiteLink file with the container numbers and sizes.", "warning");
         }
@@ -9406,6 +9446,15 @@
           validateInventoryMaster(master);
           const list = cleanOccupiedMaster(master);
           if (list.codes.length !== master.codes.length) throw new Error("Duplicate or invalid SiteLink container numbers.");
+          // A v126 reset or a tab left open overnight can have yesterday's date.
+          // Only offer a name change with a confirmed list on an empty device.
+          const current = currentSessionName();
+          if (!hasDeviceResetData() && !editLocked && isDatedSessionName(current)) {
+            const custom = typeof source.sessionName === "string" && !/[\r\n]/.test(source.sessionName)
+              ? source.sessionName.trim() : "";
+            const sessionName = normalizeUpperText(custom || defaultSessionName());
+            if (sessionName !== current) return { occupiedMaster: list, sessionName };
+          }
           return { occupiedMaster: list };
         }
         // Older list-only saves can still be loaded explicitly through the list control.
@@ -9450,7 +9499,7 @@
           showStatus("The cloud audit could not be safely stored. Your device audit was kept.", "error");
           return false;
         }
-      } else if (!await replaceOccupiedMaster(data.occupiedMaster, reason)) {
+      } else if (!await replaceOccupiedMaster(data.occupiedMaster, reason, data.sessionName)) {
         showStatus("The cloud list could not be saved. Your current list was kept.", "error");
         return false;
       }
@@ -9915,7 +9964,7 @@
       return saveOk;
     }
 
-    async function applyImportedData(data, reason = "BEFORE AUDIT REPLACEMENT") {
+    async function applyImportedData(data, reason = "BEFORE AUDIT REPLACEMENT", preserveRecoveryId) {
       const presetKey = selectedCloudPresetKey();
       if (editLocked || guardActiveWork() || guardUnfinishedEntry(showWorkNotice) || !ensureCurrentAudit(presetKey)) return false;
       if (data.backupType === PORTABLE_BACKUP_TYPE && data.auditPreset !== presetKey) {
@@ -9947,7 +9996,7 @@
       }
 
       const saveOk = await saveEntries(presetKey, {
-        includeOccupiedMaster: Boolean(data.occupiedMaster), replaceAudit: true, beforeRestore
+        includeOccupiedMaster: Boolean(data.occupiedMaster), replaceAudit: true, beforeRestore, preserveRecoveryId
       });
       if (!saveOk) restoreAuditState(snapshot);
       else {
@@ -11633,7 +11682,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v126 · " + label;
+      offlineBadge.textContent = "v127 · " + label;
       offlineBadge.className = "badge " + state;
     }
 

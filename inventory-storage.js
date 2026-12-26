@@ -210,14 +210,14 @@ const inventoryStorage = (() => {
     return true;
   }
 
-  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint, beforeRestore, verifyRecovery } = {}) {
+  async function writeAudit(presetKey, expectedRevision, pairs, { newEntry, resetCheckpoint, makeCheckpoint, beforeRestore, preserveRecoveryId, verifyRecovery } = {}) {
     // The counter shares the audit's revision, so a rejected or stale entry cannot advance it.
     const count = (cachedAudits.get(presetKey)?.checkpointCount || 0) + 1;
     const due = Boolean(newEntry) && count >= checkpointInterval;
     const stores = due || beforeRestore ? [recoveryStoreName] : [];
     const commit = backup => updateAudit(presetKey, expectedRevision, stores, (record, transaction, read) => {
       // A failed restore must also roll back any eviction from the five-copy history.
-      if (beforeRestore) addRecovery(record, transaction, beforeRestore);
+      if (beforeRestore) addRecovery(record, transaction, beforeRestore, preserveRecoveryId);
       // Read back the exact new copy before allowing a device reset to commit.
       // An error rolls back the working audit and any change to the copy history.
       if (verifyRecovery) {
@@ -263,13 +263,20 @@ const inventoryStorage = (() => {
     });
   }
 
-  function addRecovery(record, transaction, backup) {
+  function addRecovery(record, transaction, backup, preserveRecoveryId) {
     const store = transaction.objectStore(recoveryStoreName);
     const metadata = recoveryMetadata(backup, "revision-" + record.revision);
     metadata.revision = record.revision;
     store.add(recoveryRecord(record.presetKey, metadata, backup));
     record.recoveries = [metadata, ...record.recoveries];
-    for (const { id } of record.recoveries.splice(recoveryLimit)) store.delete([record.presetKey, id]);
+    // Draft restoration follows this transaction. Keep its source in the
+    // five-copy rotation, even if it would usually expire on this write.
+    while (record.recoveries.length > recoveryLimit) {
+      let index = record.recoveries.length - 1;
+      if (record.recoveries[index].id === preserveRecoveryId) index--;
+      const [expired] = record.recoveries.splice(index, 1);
+      store.delete([record.presetKey, expired.id]);
+    }
   }
 
   function appendRecoveryCopy(presetKey, expectedRevision, backup, formPairs = []) {

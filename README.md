@@ -23,7 +23,9 @@ Keep the terminal running while you test. Press **Ctrl+C** in that terminal to s
 
 For a revised SiteLink file, open **Audit Setup → List options → Change SiteLink File**, send it, then tap **Update List from Computer** on the phone. Loading just the list keeps the existing entries and photos. The app saves a recovery copy before replacing a list. Occupied and vacant audits have separate lists.
 
-Choose the same audit on both devices. The app blocks files marked for the opposite audit, including files that name both types. It checks file names, sheet names, report labels and saved audit types. If SiteLink supplies a generic file with no audit label, verify its type and count before accepting it. New lists keep the confirmed audit type.
+Choose the same audit on both devices. The app checks file names, sheet names, report labels and saved audit types for a conflicting audit. It also looks for Occupied and Vacant report titles above a recognized unit column, including titles outside the first row or column. If SiteLink supplies a generic file with no clear audit label, verify its type and count before accepting it. New lists keep the confirmed audit type.
+
+When a phone has no list, entries or drafts and still uses the default session name, accepting a new list also picks up the computer's custom session name or refreshes the default date. Check any proposed name in the confirmation. Loading a list leaves a custom name on the phone or an audit in progress alone.
 
 If an older list is blocked, keep your scans and leave both clear controls alone. In **Audit Setup** on the computer, choose the correct SiteLink file, check the count and select **Send List to Phone**. Confirm replacement of the blocked list. On the phone, select the same audit and use **Get List from Computer** or **Update List from Computer**. Only the reference list changes. The app keeps a recovery copy on the device and archives a blocked cloud list before correcting it. A blocked list stays out of comparisons, exports and cloud saves.
 
@@ -111,6 +113,8 @@ When restoring a device copy, the app saves your previous audit and replaces the
 This removes the selected audit’s active and deleted entries, photos, notes, drafts and SiteLink list from this browser on this phone or tablet. Your other audit, computer and cloud copies stay unchanged. The reset saves and verifies a device recovery copy before committing. If verification fails, nothing is cleared.
 
 To undo it, open **Audit Setup → Backups & Recovery → Recovery Copies on This Device**, choose **Before Device Reset** for the same audit and restore it. The device keeps up to five manual or safety copies. Save a separate full backup for longer retention.
+
+If a copy includes an unfinished scan, the app protects that copy while restoring the draft. If storage runs out or the app closes mid-restore, check available space and retry from the same copy. New phone resets save the scan's size, condition and status. For older copies without those settings, check all three before confirming the scan.
 
 ### Clear entries after exporting and keep the SiteLink list
 

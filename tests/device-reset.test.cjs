@@ -278,3 +278,83 @@ test("changing audits during the draft check cannot redirect a reset", async t =
   await page.selectOption("#cloudPreset", "tampa");
   assert.deepEqual(await state(page), occupied);
 });
+
+test("camera-only drafts recover their original inspection fields after later changes", async t => {
+  const device = await openApp(t);
+  const { page, reset, recover, expand } = device;
+  await seed(device, "tampa", "D32101");
+  await page.fill("#containerInput", "");
+  await page.fill("#notesInput", "");
+  await page.selectOption("#containerSize", "16 ft");
+  await page.locator("label:has([name=containerCondition][value=Bad])").click();
+  await page.locator("label:has([name=containerStatus][value=Flat])").click();
+  const original = await state(page);
+  await reset();
+  await expand("containerEntryDetails");
+  await page.selectOption("#containerSize", "12 ft");
+  await page.locator("label:has([name=containerCondition][value=Good])").click();
+  await page.locator("label:has([name=containerStatus][value=Built])").click();
+  await recover();
+  assert.deepEqual(await state(page), original);
+  await page.click("#ocrResumeDraftBtn");
+  await page.click("#ocrUseVerifiedBtn");
+  await page.waitForFunction(() => !ocrSavingEntry && !auditWritePending && entries.length === 2);
+  const saved = (await state(page)).entries[1];
+  assert.deepEqual([saved.code, saved.size, saved.condition, saved.status], ["D20202", "16 ft", "Bad", "Flat"]);
+});
+
+for (const failure of ["storage failure", "interrupted restore"]) {
+  test("the oldest reset copy still contains its camera draft after " + failure, async t => {
+    const device = await openApp(t);
+    const { page, reset, reopen, expand } = device;
+    await seed(device, "tampa_vacant", "D32102");
+    await page.fill("#containerInput", "");
+    await page.fill("#notesInput", "");
+    const original = await state(page);
+    await reset();
+    await reopen();
+    for (const section of ["auditDocumentDetails", "auditBackupDetails", "deviceRecoveryDetails"]) await expand(section);
+    for (let i = 0; i < 4; i++) {
+      await page.click("#saveRecoveryCopyBtn");
+      await page.waitForFunction(() => !localRecoveryWorking && !auditWritePending);
+    }
+    const copies = await history(page);
+    assert.equal(copies.length, 5);
+    const target = copies.at(-1);
+    assert.equal(target.recoveryReason, "BEFORE DEVICE RESET");
+    await page.selectOption("#localRecoverySelect", target.id);
+    await page.evaluate(mode => {
+      if (mode === "storage failure") {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (this.name === "drafts") return this.transaction.abort();
+          return put.apply(this, args);
+        };
+      } else {
+        changeOcrDraft = () => {
+          window.restoringPhoto = true;
+          return new Promise(() => {});
+        };
+      }
+    }, failure);
+    await page.click("#restoreLastChangeBtn");
+    if (failure === "storage failure") {
+      await page.waitForFunction(() => !localRecoveryWorking && !auditWritePending);
+      assert.match(await page.innerText("#localRecoveryStatus"), /unfinished work could not be saved/i);
+      assert.equal(await page.inputValue("#localRecoverySelect"), target.id);
+    } else {
+      await page.waitForFunction(() => window.restoringPhoto);
+    }
+    await reopen();
+    const retained = await history(page);
+    assert.equal(retained.length, 5);
+    assert.ok(retained.some(copy => copy.id === target.id));
+    assert.equal((await state(page)).scan, null);
+    for (const section of ["auditDocumentDetails", "auditBackupDetails", "deviceRecoveryDetails"]) await expand(section);
+    await page.selectOption("#localRecoverySelect", target.id);
+    await page.click("#restoreLastChangeBtn");
+    await page.waitForFunction(() => !localRecoveryWorking && !auditWritePending);
+    await reopen();
+    assert.deepEqual(await state(page), original);
+  });
+}

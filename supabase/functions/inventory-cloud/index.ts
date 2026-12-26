@@ -126,17 +126,41 @@ function matchesPrAudit(syncKey: string, payload: unknown): boolean {
   // Workbook imports prefix each sheet with its title on a separate row.
   // Further titles must be preceded by an empty row, as in a round-trip export.
   const blank = (value: unknown) => value == null || value === "";
+  const UNIT_HEADERS = new Set([
+    "UNIT", "UNITNAME", "UNITNUMBER", "UNITNO", "UNITID", "CONTAINER", "CONTAINERNUMBER",
+    "CONTAINERNO", "CONTAINERID", "EQUIPMENTNUMBER", "ASSETNUMBER", "SERIALNUMBER"
+  ]);
+  // Allow a report title anywhere above the first SiteLink unit header.
+  const isTitle = (cell: unknown) => typeof cell === "string" && conflicts(cell) &&
+    /^(?:(?:sitelink|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*$/i
+      .test(cell.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z]+/g, " ").trim());
+  let pendingTitle = false;
+  let seenHeader = false;
   let coverIndex = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    if (!Array.isArray(row) || typeof row[0] !== "string") continue;
-    if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) return false;
-    if (i === coverIndex && row.slice(1).every(blank) && conflicts(row[0])) return false;
-    if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
-        (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
-      if (conflicts(row[0])) return false;
-      coverIndex = i + 1;
+    if (!Array.isArray(row)) continue;
+    if (typeof row[0] === "string") {
+      if (i === coverIndex && row[0].trim().toUpperCase() === "UPLOADED FILE" && conflicts(row[1])) {
+        return false;
+      }
+      if (/^SHEET: .+/i.test(row[0]) && row.slice(1).every(blank) &&
+          (i === 0 || (Array.isArray(rows[i - 1]) && rows[i - 1].every(blank)))) {
+        if (conflicts(row[0])) return false;
+        coverIndex = i + 1;
+        pendingTitle = seenHeader = false;
+        continue;
+      }
     }
+    if (i === coverIndex && row.slice(1).every(blank) && conflicts(row[0])) return false;
+    if (seenHeader || i - coverIndex >= 20) continue;
+    if (row.some((cell: unknown) => typeof cell === "string" && UNIT_HEADERS.has(cell.toUpperCase().replace(/[^A-Z0-9]/g, "")))) {
+      if (pendingTitle) return false;
+      seenHeader = true;
+      continue;
+    }
+    if (row.some((cell: unknown) => typeof cell === "string" && /^\s*(?:notes?|comments?|customer|tenant|remarks?)\b/i.test(cell))) continue;
+    if (row.some(isTitle)) pendingTitle = true;
   }
   return true;
 }
