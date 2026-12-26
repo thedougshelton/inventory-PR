@@ -2336,6 +2336,49 @@ test("a new audit after a phone reset uses today's date and carries the computer
   assert.deepEqual(await phone.codes(), ["D12345"]);
 });
 
+test("a newer phone save from an older list warns before replacing a same-name, same-count list", {
+  skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
+}, async t => {
+  const db = require("./mock-cloud.cjs").mockCloud("0000");
+  const pc = await setup(t, { viewport: { width: 1200, height: 850 } });
+  const phone = await setup(t, { ...require("playwright").devices["iPhone 15"] });
+  pc.cloud.handler = phone.cloud.handler = db.handle;
+  const send = async (name, rows) => {
+    await pc.id("sessionName").fill(name);
+    await pc.id("occupiedFileInput").setInputFiles({
+      name: "Monthly.csv", mimeType: "text/csv", buffer: Buffer.from("Unit Number,Unit Size\n" + rows)
+    });
+    await pc.page.waitForFunction(() => !occupiedFileInput.value && !auditWritePending);
+    db.now += 1000;
+    await pc.click("sendListBtn");
+  };
+  await send("JULY", "D10001,12\nD10002,16\n");
+  await phone.click("loadListBtn");
+  await phone.add("D10001");
+  await send("AUGUST", "D20001,12\nD10002,8\n");
+  db.now += 1000;
+  await phone.click("saveCloudBtn");
+  pc.cloud.cancel = true;
+  await pc.click("loadCloudCombinedBtn");
+  assert.match(pc.cloud.lastConfirmation, /SiteLink lists differ.*D20001.*D10001.*Different listed sizes.*D10002.*AUGUST.*JULY/s);
+  assert.deepEqual(await pc.page.evaluate(() => occupiedMaster.codes), ["D10002", "D20001"]);
+  assert.deepEqual(await pc.codes(), []);
+  assert.equal(await pc.id("sessionName").inputValue(), "AUGUST");
+  pc.cloud.cancel = false;
+  await pc.click("loadCloudCombinedBtn");
+  assert.deepEqual(await pc.codes(), ["D10001"]);
+  assert.equal(await pc.id("sessionName").inputValue(), "JULY");
+  const original = await pc.page.evaluate(async () => {
+    const copy = inventoryStorage.getRecoveryCopies(activeCloudPresetKey)[0];
+    return (await inventoryStorage.readRecoveryCopy(activeCloudPresetKey, copy.id)).occupiedMaster;
+  });
+  assert.deepEqual(original.codes, ["D10002", "D20001"]);
+  assert.deepEqual(db.secure.get("TAMPA_MONTHLY_AUDIT").payload.occupiedMaster.codes, ["D10002", "D20001"]);
+  assert.deepEqual(await pc.page.evaluate(() => cloudListDifferences({
+    ...occupiedMaster, codes: [...occupiedMaster.codes].reverse(), items: [...occupiedMaster.items].reverse()
+  })), []);
+});
+
 test("a phone cleared on v126 refreshes its old date only when accepting a fresh list", {
   skip: !require("node:module").stripTypeScriptTypes && "The TypeScript cloud handler requires Node 24+"
 }, async t => {
@@ -2762,7 +2805,12 @@ test("SiteLink checks report titles above the unit header in CSV and Excel, igno
       const before = await auditSnapshot(pc);
       assert.deepEqual(before.occupiedMaster.codes, ["D12222"]);
       assert.equal(before.occupiedMaster.fileName, "JULY." + ext.toUpperCase());
-      for (const cover of [[["SiteLink"], [title]], [["", title]], [[title, "Tampa"]]]) {
+      for (const cover of [
+        [["SiteLink"], [title]], [["", title]], [[title, "Tampa"]],
+        [["SiteLink"], ["", "SiteLink - " + title]],
+        [["SiteLink"], ["", title + " as of 7/15/26"]],
+        [["SiteLink"], ["", title + " as of July 15, 2026"]]
+      ]) {
         pc.cloud.lastConfirmation = "";
         await upload([...cover, ...table], ext);
         assertWrongAudit(await pc.id("auditDocumentStatus").textContent());

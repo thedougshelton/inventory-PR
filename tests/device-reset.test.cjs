@@ -358,3 +358,64 @@ for (const failure of ["storage failure", "interrupted restore"]) {
     assert.deepEqual(await state(page), original);
   });
 }
+
+for (const failure of ["photo", "inspection", "interrupted photo"]) {
+  test("a draft can retry after a failed " + failure + " restore without losing inspection values", async t => {
+    const device = await openApp(t);
+    const { page, reset, reopen, expand } = device;
+    await seed(device, "tampa", "D31111");
+    if (failure === "inspection") {
+      await page.fill("#containerInput", "");
+      await page.fill("#notesInput", "");
+    }
+    await page.selectOption("#containerSize", "16 ft");
+    await page.locator("label:has([name=containerCondition][value=Bad])").click();
+    await page.locator("label:has([name=containerStatus][value=Flat])").click();
+    const before = await state(page);
+    await reset();
+    await page.selectOption("#containerSize", "12 ft");
+    await page.locator("label:has([name=containerCondition][value=Good])").click();
+    await page.locator("label:has([name=containerStatus][value=Built])").click();
+    const openCopies = async () => {
+      for (const section of ["auditDocumentDetails", "auditBackupDetails", "deviceRecoveryDetails"]) await expand(section);
+    };
+    await openCopies();
+    const source = (await history(page))[0];
+    await page.evaluate(mode => {
+      if (mode === "inspection") {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+          if (key === entryFormStateStorageKey()) throw new DOMException("Full", "QuotaExceededError");
+          return set.apply(this, arguments);
+        };
+      } else if (mode === "photo") {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function(...args) {
+          if (this.name === "drafts") return this.transaction.abort();
+          return put.apply(this, args);
+        };
+      } else {
+        changeOcrDraft = () => { window.interrupted = true; return new Promise(() => {}); };
+      }
+    }, failure);
+    await page.click("#restoreLastChangeBtn");
+    await page.waitForFunction(() => window.interrupted || (!localRecoveryWorking && !auditWritePending));
+    await reopen();
+    assert.equal((await state(page)).scan, null);
+    await openCopies();
+    await page.selectOption("#localRecoverySelect", source.id);
+    if (failure === "photo") {
+      await expand("containerEntryDetails");
+      await page.fill("#notesInput", "A DIFFERENT DRAFT");
+      await page.click("#restoreLastChangeBtn");
+      await page.waitForFunction(() => !localRecoveryWorking && !auditWritePending);
+      assert.equal((await state(page)).scan, null);
+      assert.equal(await page.inputValue("#notesInput"), "A DIFFERENT DRAFT");
+      await page.fill("#notesInput", before.form.notes);
+    }
+    await page.click("#restoreLastChangeBtn");
+    await page.waitForFunction(() => !localRecoveryWorking && !auditWritePending);
+    await reopen();
+    assert.deepEqual(await state(page), before);
+  });
+}

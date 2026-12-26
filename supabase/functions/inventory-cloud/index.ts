@@ -132,7 +132,7 @@ function matchesPrAudit(syncKey: string, payload: unknown): boolean {
   ]);
   // Allow a report title anywhere above the first SiteLink unit header.
   const isTitle = (cell: unknown) => typeof cell === "string" && conflicts(cell) &&
-    /^(?:(?:sitelink|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*$/i
+    /^(?:(?:site ?link|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*(?: as of)?(?: (?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))?$/i
       .test(cell.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z]+/g, " ").trim());
   let pendingTitle = false;
   let seenHeader = false;

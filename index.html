@@ -16,7 +16,7 @@
   <script src="./vendor/jszip.min.js"></script>
   <script src="./xlsx-photo-embed.js?v=68"></script>
   <script src="./vendor/tesseract.min.js"></script>
-  <script src="./inventory-storage.js?v=127"></script>
+  <script src="./inventory-storage.js?v=128"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -2285,7 +2285,7 @@
         <span id="cloudSaveBadge" class="badge cloud-save-indicator" role="status">No Audit Data Yet</span>
         <span id="lockBadge" class="badge unlocked">Editing Unlocked</span>
         <span id="xlsxBadge" class="badge">XLSX loading…</span>
-        <span class="badge" id="offlineBadge" role="status">Inventory PR · v127</span>
+        <span class="badge" id="offlineBadge" role="status">Inventory PR · v128</span>
       </div>
     </header>
 
@@ -4788,6 +4788,22 @@
       return [...entries, ...deletedEntries].filter(item => item.photoDataUrl || item.photoThumbDataUrl).length;
     }
 
+    function cloudListDifferences(incoming) {
+      if (!occupiedMaster.codes.length) return [];
+      const here = expectedInventoryIndex();
+      const there = new Map(incoming.items.map(item => [item.code, comparableInventorySize(item)]));
+      const changes = [];
+      const describe = (label, codes) => {
+        if (codes.length) changes.push(label + " (" + codes.length + ") — " +
+          codes.slice(0, 3).join(", ") + (codes.length > 3 ? "…" : ""));
+      };
+      describe("Only on this device's list", occupiedMaster.codes.filter(code => !there.has(code)));
+      describe("Only on the incoming list", incoming.codes.filter(code => !here.has(code)));
+      describe("Different listed sizes", incoming.codes.filter(code =>
+        here.has(code) && here.get(code).type !== there.get(code)));
+      return changes;
+    }
+
     function cloudLoadPreviewText(settings, row, data, history = false) {
       const by = row.updated_by || row.payload.employeeInitials;
       const details = [
@@ -4802,6 +4818,13 @@
           (data.sessionName ? "Load this list and session name?" : "Replace only the inventory list?") + " All " + entries.length + " active scans, " + deletedEntries.length +
           " deleted entries, notes and " + auditPhotoCount() + " photos will stay on this device.");
       } else {
+        const differences = cloudListDifferences(data.occupiedMaster);
+        if (differences.length) {
+          details.unshift("SiteLink lists differ. Cancel unless you intend to replace this device's list.",
+            ...differences, "");
+        }
+        details.push("Session on this device — " + currentSessionName(),
+          "Incoming session — " + (data.sessionName || defaultSessionName()));
         const incoming = allImportedEntries(data);
         const withPhotos = incoming.filter(item => item.photoDataUrl || item.photoThumbDataUrl);
         const activeCodes = new Set(data.entries.map(item => item.code));
@@ -7628,10 +7651,10 @@
       return data;
     }
 
-    async function restoreDeviceDrafts(recovery, presetKey) {
+    async function restoreDeviceDrafts(recovery, presetKey, retryPhoto = false) {
       const { entryDraft, scanDraft } = recovery;
       if (!entryDraft && !scanDraft) return true;
-      if (activeCloudPresetKey !== presetKey || hasLocalEntryDraft() || !ensureCurrentAudit(presetKey)) return false;
+      if (activeCloudPresetKey !== presetKey || (!retryPhoto && hasLocalEntryDraft()) || !ensureCurrentAudit(presetKey)) return false;
       let saved = true;
       if (entryDraft) {
         sizeSelect.value = entryDraft.size;
@@ -7640,7 +7663,11 @@
         input.value = entryDraft.containerNumber;
         notesInput.value = entryDraft.notes;
         updateNumberFeedback();
-        saved = saveEntryFormState(presetKey);
+        // Never offer a photo after reopening without its inspection values.
+        if (!saveEntryFormState(presetKey)) {
+          applyEntryFormState(presetKey);
+          return false;
+        }
       }
       if (scanDraft) {
         // New identity so the previous reset marker cannot hide the restored scan.
@@ -7661,7 +7688,7 @@
       if (!selectedCopy || !ensureCurrentAudit(presetKey)) return;
       if (cloudActionInProgress) return setStatus("Wait for cloud sync before restoring.", "warning", localRecoveryStatus);
       const showDeviceMessage = (message, type) => setStatus(message, type, localRecoveryStatus);
-      if (guardUnfinishedEntry(showDeviceMessage)) return;
+      if (guardUnfinishedEntry(showDeviceMessage, false)) return;
       if (pendingImport) return showDeviceMessage("Cancel the file preview before restoring a device copy.", "warning");
       const startedAt = lastSavedAt;
       const isSameAudit = () => {
@@ -7681,6 +7708,25 @@
           return;
         }
         const data = readDeviceRecovery(recovery, presetKey, selectedCopy.revision != null);
+        if (guardUnfinishedEntry(showDeviceMessage, false)) return;
+        if (input.value.trim() || notesInput.value.trim()) {
+          // A previous restore can commit the typed draft, then be interrupted
+          // before the photo commits. Retry only the missing photo, never the audit.
+          if (!recovery.scanDraft || !recovery.entryDraft ||
+              !sameRecoveryValue(entryFormValues(), recovery.entryDraft) ||
+              !sameRecoveryValue(entries, data.entries) || !sameRecoveryValue(deletedEntries, data.deletedEntries) ||
+              !sameRecoveryValue(occupiedMaster, data.occupiedMaster)) {
+            restoreFeedback = ["Save the unfinished entry or clear its number and notes in Container Entry before restoring another audit.", "warning"];
+            return;
+          }
+          if (guardActiveWork() || !confirm("Restore the missing scan photo and number for " + cloudSettings().label +
+              "? The current audit and matching unfinished entry will stay in place.")) return;
+          if (!isSameAudit() || requireUnlocked("restore a scan draft")) return;
+          const saved = await restoreDeviceDrafts(recovery, presetKey, true);
+          restoreFeedback = saved ? ["Unfinished scan restored. Check the photo and inspection before saving.", "success"] :
+            ["Keep the Before Device Reset copy. Check device storage and retry.", "warning"];
+          return;
+        }
         const ok = confirm(
           "RESTORE DEVICE COPY FOR " + cloudSettings().label.toUpperCase() + "?\n\n" +
           "SAVED: " + formatLocalTime(recovery.recoveryCreatedAt) + "\n" +
@@ -8360,7 +8406,7 @@
       const blank = value => value == null || value === "";
       // Allow a report title anywhere above the first SiteLink unit header.
       const isTitle = (cell) => typeof cell === "string" && conflicts(cell) &&
-        /^(?:(?:sitelink|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*$/i
+        /^(?:(?:site ?link|tampa|weekly|monthly|inventory|report|audit|list|of|for) )*(?:vacant|occupied)(?: (?:units?|containers?|inventory|audit|list|report|tampa|and|vacant|occupied))*(?: as of)?(?: (?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))?$/i
           .test(cell.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z]+/g, " ").trim());
       let pendingTitle = false;
       let seenHeader = false;
@@ -11682,7 +11728,7 @@
 
     const offlineBadge = document.getElementById("offlineBadge");
     function setOfflineStatus(label, state) {
-      offlineBadge.textContent = "v127 · " + label;
+      offlineBadge.textContent = "v128 · " + label;
       offlineBadge.className = "badge " + state;
     }
 
